@@ -22,7 +22,7 @@ places trades.
 - [x] Snapshot logger (run every 10 minutes by a scheduler)
 - [x] Pricing (SVI smile fit, digital probabilities, expiry interpolation)
 - [x] Comparison (matching, gaps after fees and spread, plots)
-- [x] Validation tests (71)
+- [x] Validation tests (92)
 - [x] Early findings (2.3 hours of data; see [Findings](#findings))
 
 ## Setup
@@ -97,12 +97,14 @@ resolution moment; the source difference (basis) remains a limitation.
 - Polymarket: taker fee = shares x rate x p x (1 - p), paid in USDC, makers
   pay nothing. Each market reports its own `rate` (0.01 for these markets).
   Source: docs.polymarket.com "Trading fees".
-- Kalshi: the series reports `fee_type = quadratic`, `fee_multiplier = 1`.
-  Kalshi's docs say "quadratic" means the general fee table and that fees are
-  rounded up to $0.000001 per fill. The table itself is in a PDF that refused
-  automated downloads, so the coefficient **0.07** (fee = 0.07 x C x p x (1 - p),
-  about 1.75 cents per contract at p = 0.5) is the widely cited value, **not yet
-  confirmed by us**. It is one setting: `--kalshi-fee` on the report command.
+- Kalshi: taker fee = 0.07 x M x C x p x (1 - p), rounded up to a centicent
+  ($0.0001), where C is the number of contracts and M the series multiplier
+  (1 for KXBTCD). That is 1.75 cents per contract at p = 0.5. Source: Kalshi's
+  fee schedule PDF, "General Trading Fees", effective 2026-07-07; a test
+  reproduces every row of its fee table. **Maker fees are zero here:** the
+  maker formula is 0.0175 x M_maker x C x p x (1 - p), but M_maker defaults to
+  0 and KXBTCD is not on the non-standard list, so resting limit orders that
+  get filled later pay nothing. Our edges assume taking liquidity.
 - Deribit: only relevant if hedging; not needed to read probabilities.
 
 ### Rate limits and errors
@@ -297,7 +299,7 @@ flag it.
 
 ### Validation
 
-`pytest` runs 71 tests (fetchers, logger, pricing, comparison). The key
+`pytest` runs 92 tests (fetchers, logger, pricing, comparison, fees). The key
 pricing ones:
 
 | Test | What it proves |
@@ -427,7 +429,6 @@ are first impressions to test with more data, not conclusions. Full tables:
   Deribit's first expiry, and basis dominates. Treat with suspicion.
 - **Liquidity.** We only use the best quote's size. Larger trades would walk
   the book and pay more.
-- **Kalshi fee coefficient** (0.07) is assumed; see Fees.
 - **Not a hedged strategy.** Edges ignore the cost of hedging on Deribit and
   the capital locked until resolution.
 - **Tiny sample.** One quiet weekend night. Patterns may change with BTC
@@ -438,8 +439,11 @@ are first impressions to test with more data, not conclusions. Full tables:
 
 1. **Collect more data.** Rerun the report after one to two weeks of
    10-minute snapshots, across weekdays and weekends.
-2. **Confirm Kalshi's fee table** from the official PDF in a browser and set
-   `--kalshi-fee` (or add maker fees if they apply).
+2. **Test a maker (limit order) version.** Both venues charge makers nothing
+   on these markets. Posting at a better price than the current quote avoids
+   both the fee and the spread, but only fills when someone trades against
+   you, often when the price is about to move your way less often than you
+   would like ("adverse selection"). The backtest data can estimate this.
 3. **Settle the markets.** Record actual outcomes (Binance 1-minute candle,
    BRTI proxy) and check which side was right more often: calibration of
    both markets against reality, which separates risk premium from mispricing.

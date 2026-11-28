@@ -2,7 +2,7 @@
 
 Snapshots: 8, from 2026-11-28 04:17 to 2026-11-28 06:34 UTC. Market observations: 3219.
 
-Settings: Kalshi fee coefficient 0.07 (assumed, see compare.py), basis buffer $25, meaningful edge >= 1 cent. Contested markets only (mid between 5% and 95%). Cents are per $1 contract.
+Settings: Kalshi taker fee coefficient 0.07 (Kalshi fee schedule, effective 2026-07-07), basis buffer $25, meaningful edge >= 1 cent. Contested markets only (mid between 5% and 95%). Cents are per $1 contract.
 
 Basis conversion used: kalshi assumed: 2038, kalshi measured: 318, polymarket assumed: 746, polymarket measured: 117
 

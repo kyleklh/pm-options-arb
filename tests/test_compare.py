@@ -130,3 +130,18 @@ def test_compare_snapshot_end_to_end():
     np.testing.assert_allclose(out["model_p"], p_true, atol=3e-3)
     assert out.loc[0, "best_side"] == "buy_yes" and out.loc[0, "survives_cons"]
     assert not out.loc[1:, "survives"].any()
+
+
+# Kalshi fee schedule PDF (effective 2026-07-07), General Trading Fees Table:
+# price of 1 contract -> fee for 100 contracts, in dollars.
+KALSHI_TABLE_100 = {0.01: 0.07, 0.05: 0.34, 0.10: 0.63, 0.15: 0.90, 0.20: 1.12, 0.25: 1.32,
+                    0.30: 1.47, 0.35: 1.60, 0.40: 1.68, 0.45: 1.74, 0.50: 1.75, 0.55: 1.74,
+                    0.60: 1.68, 0.65: 1.60, 0.70: 1.47, 0.75: 1.32, 0.80: 1.12, 0.85: 0.90,
+                    0.90: 0.63, 0.95: 0.34, 0.99: 0.07}
+
+
+@pytest.mark.parametrize("price,expected", KALSHI_TABLE_100.items())
+def test_kalshi_fee_reproduces_official_table(price, expected):
+    # The table shows the fee for 100 contracts rounded up to the cent.
+    fee_100 = 100 * compare.kalshi_fee(price)
+    assert np.ceil(round(fee_100 * 100, 6)) / 100 == pytest.approx(expected)

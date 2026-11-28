@@ -45,7 +45,7 @@ def write_summary(cmp: pd.DataFrame, path: Path, kalshi_coef: float, buffer: flo
         f"Snapshots: {snaps.nunique()}, from {snaps.min():%Y-%m-%d %H:%M} to "
         f"{snaps.max():%Y-%m-%d %H:%M} UTC. Market observations: {len(cmp)}.",
         "",
-        f"Settings: Kalshi fee coefficient {kalshi_coef} (assumed, see compare.py), "
+        f"Settings: Kalshi taker fee coefficient {kalshi_coef} (Kalshi fee schedule, effective 2026-07-07), "
         f"basis buffer ${buffer:g}, meaningful edge >= {100 * compare.MIN_EDGE:g} cent. "
         "Contested markets only (mid between 5% and 95%). Cents are per $1 contract.",
         "",

@@ -46,11 +46,16 @@ Fees (per $1 contract, taker)
 - Polymarket: rate * p * (1 - p), with `rate` taken from each market's own
   fee schedule (0.01 for these crypto markets), makers pay nothing. Source:
   docs.polymarket.com, "Trading fees".
-- Kalshi: KALSHI_FEE_COEF * fee_multiplier * p * (1 - p). The series reports
-  fee_type "quadratic" and fee_multiplier 1. The coefficient 0.07 is the
-  widely cited general fee table value; we could not fetch Kalshi's official
-  fee schedule PDF automatically to confirm it, so it is a setting. Kalshi
-  rounds fees up to $0.000001 per fill, which is negligible here.
+- Kalshi: 0.07 * M * C * p * (1 - p), rounded up. Source: Kalshi fee
+  schedule PDF, "General Trading Fees", effective 2026-07-07. M is the taker
+  multiplier; the API reports fee_multiplier 1 for KXBTCD, which is not in the
+  PDF's list of non-standard series. The PDF rounds so that fee plus position
+  cost is a whole centicent ($0.0001); the API docs say $0.000001 per fill.
+  Either way it is below 0.01 cents per contract, so we skip rounding.
+  Maker fees (resting orders that get filled later) would be
+  0.0175 * M_maker * C * p * (1 - p), but the maker multiplier defaults to 0,
+  so on these markets resting orders pay no fee. Our edges assume taking
+  liquidity (crossing the spread), the cost of trading right now.
 """
 
 from __future__ import annotations
@@ -67,7 +72,7 @@ from .surface import fit_surface
 
 log = logging.getLogger(__name__)
 
-KALSHI_FEE_COEF = 0.07          # assumption; see module docstring
+KALSHI_FEE_COEF = 0.07          # Kalshi fee schedule, effective 2026-07-07
 MIN_MINUTES_TO_RESOLUTION = 10  # skip markets about to resolve
 BASIS_SHIFT_USD = 50.0          # for the basis-sensitivity column
 # Residual settlement uncertainty after converting strikes to Deribit-index
