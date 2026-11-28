@@ -58,6 +58,20 @@ def test_implied_vol_rejects_impossible_prices():
     assert np.isnan(bs.implied_vol(F + 1, F, 55_000, T, True))
 
 
+def test_vectorized_implied_vols_match_scalar():
+    rng = np.random.default_rng(1)
+    K = rng.uniform(30_000, 120_000, 300)
+    sig = rng.uniform(0.1, 2.0, 300)
+    Tv = rng.uniform(1 / 365, 1.0, 300)
+    is_call = K >= F  # out of the money side
+    prices = bs.black_price(F, K, sig, Tv, is_call)
+    prices[:5] = [0.0, -1.0, np.nan, 1e12, 1e-300]  # impossible or degenerate
+    vec = bs.implied_vols(prices, F, K, Tv, is_call)
+    scal = np.array([bs.implied_vol(p, F, k, t, c) for p, k, t, c in zip(prices, K, Tv, is_call)])
+    np.testing.assert_allclose(vec, scal, atol=1e-7, equal_nan=True)
+    np.testing.assert_allclose(vec[5:], sig[5:], atol=1e-6)
+
+
 def test_year_frac():
     a = pd.Timestamp("2026-11-28 08:00", tz="UTC")
     assert bs.year_frac(a, a + pd.Timedelta(days=365)) == pytest.approx(1.0)
