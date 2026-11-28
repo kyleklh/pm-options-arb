@@ -86,3 +86,23 @@ def test_fit_short_expiry():
     fit = fit_svi(k, true.implied_vol(k, Ts), Ts)
     assert fit.butterfly_ok
     assert fit.rmse_vol < 1e-3
+
+
+def test_analytic_jacobian_matches_finite_differences(monkeypatch):
+    # Capture the residual and Jacobian functions the fit hands to the optimizer.
+    import pm_options_arb.svi as svi_mod
+    captured = {}
+    real = svi_mod.least_squares
+
+    def spy(fun, x0, jac=None, **kw):
+        captured.update(f=fun, j=jac, x=np.array(x0, float))
+        return real(fun, x0, jac=jac, **kw)
+
+    monkeypatch.setattr(svi_mod, "least_squares", spy)
+    k = np.linspace(-0.3, 0.3, 15)
+    fit_svi(k, GOOD.implied_vol(k, T), T)
+    f, j = captured["f"], captured["j"]
+    x = captured["x"] + np.array([0.01, 0.02, 0.05, 0.1, 0.05])
+    h = 1e-7
+    num = np.column_stack([(f(x + e) - f(x - e)) / (2 * h) for e in np.eye(5) * h])
+    np.testing.assert_allclose(j(x), num, atol=1e-7)

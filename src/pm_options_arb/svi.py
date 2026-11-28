@@ -195,6 +195,25 @@ def fit_svi(
         model_iv = np.sqrt(np.maximum(p.w(k), 1e-16) / T)
         return sqrt_wts * (model_iv - iv)
 
+    def jacobian(x):
+        """Exact derivatives of the residuals with respect to the five
+        (normalized) parameters. Giving these to the optimizer instead of
+        letting it estimate them by finite differences makes the fit several
+        times faster. Chain rule: d(iv)/dx = (dw/dx) / (2 iv T)."""
+        a_, b_, rho, m_, sig_ = x
+        u = y - m_
+        R = np.sqrt(u * u + sig_ * sig_)
+        w_norm = a_ + b_ * (rho * u + R)
+        model_iv = np.sqrt(np.maximum(w_norm * s * s, 1e-16) / T)
+        dw = s * s * np.column_stack([
+            np.ones_like(y),            # d/da
+            rho * u + R,                # d/db
+            b_ * u,                     # d/drho
+            b_ * (-rho - u / R),        # d/dm
+            b_ * sig_ / R,              # d/dsigma
+        ])
+        return (sqrt_wts / (2 * model_iv * T))[:, None] * dw
+
     def objective(x):
         return float(np.sum(residuals(x) ** 2))
 
@@ -224,7 +243,7 @@ def fit_svi(
     best_x, best_f = None, np.inf
     for x0 in starts:
         x0 = np.clip(x0, lo_b + 1e-9, hi_b - 1e-9)
-        r = least_squares(residuals, x0, bounds=(lo_b, hi_b), method="trf",
+        r = least_squares(residuals, x0, jac=jacobian, bounds=(lo_b, hi_b), method="trf",
                           x_scale="jac", max_nfev=2000)
         f = objective(r.x)
         if f < best_f:
