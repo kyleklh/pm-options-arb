@@ -21,9 +21,9 @@ places trades.
 - [x] Fetchers (Deribit, Polymarket, Kalshi)
 - [x] Snapshot logger (run every 10 minutes by a scheduler)
 - [x] Pricing (SVI smile fit, digital probabilities, expiry interpolation)
-- [ ] Comparison (matching, gaps after fees and spread, plots)
-- [ ] Validation tests
-- [ ] Findings
+- [x] Comparison (matching, gaps after fees and spread, plots)
+- [x] Validation tests (71)
+- [x] Early findings (2.3 hours of data; see [Findings](#findings))
 
 ## Setup
 
@@ -92,12 +92,17 @@ are 4 to 5 hours apart, and on different price sources (USDT vs USD). The
 pricing step interpolates the option smile in time to each market's exact
 resolution moment; the source difference (basis) remains a limitation.
 
-### Fees (to be applied in the comparison step)
+### Fees
 
 - Polymarket: taker fee = shares x rate x p x (1 - p), paid in USDC, makers
   pay nothing. Each market reports its own `rate` (0.01 for these markets).
-- Kalshi: the series reports `fee_type = quadratic`, `fee_multiplier = 1`. The
-  official fee schedule PDF still needs to be checked for the exact coefficient.
+  Source: docs.polymarket.com "Trading fees".
+- Kalshi: the series reports `fee_type = quadratic`, `fee_multiplier = 1`.
+  Kalshi's docs say "quadratic" means the general fee table and that fees are
+  rounded up to $0.000001 per fill. The table itself is in a PDF that refused
+  automated downloads, so the coefficient **0.07** (fee = 0.07 x C x p x (1 - p),
+  about 1.75 cents per contract at p = 0.5) is the widely cited value, **not yet
+  confirmed by us**. It is one setting: `--kalshi-fee` on the report command.
 - Deribit: only relevant if hedging; not needed to read probabilities.
 
 ### Rate limits and errors
@@ -292,7 +297,8 @@ flag it.
 
 ### Validation
 
-`pytest` runs 57 tests. The key ones:
+`pytest` runs 71 tests (fetchers, logger, pricing, comparison). The key
+pricing ones:
 
 | Test | What it proves |
 |---|---|
@@ -315,20 +321,134 @@ A lesson from that check: integrating the density over only +-12 at-the-money
 standard deviations captures just 99.7% to 99.9% of the probability. BTC's
 implied distribution has much fatter tails than a normal distribution.
 
-## Assumptions and limitations (so far)
+## Comparison: does the gap survive fees and spreads? (`compare.py`)
+
+```bash
+git -C data/remote pull                      # latest cloud snapshots
+.venv/Scripts/python -m pm_options_arb.report  # about 3 seconds per snapshot
+```
+
+This writes `data/comparison.parquet` (one tidy row per snapshot and market),
+`reports/summary.md` (the tables) and three figures in `reports/figures/`.
+
+For every snapshot and every open market:
+
+1. **Convert the strike into Deribit's dollars.** Polymarket settles on
+   Binance BTC/USDT, which trades about $60 above USD prices because USDT is
+   worth slightly less than $1. We measure the ratio Deribit index / Binance
+   price at each snapshot (`fetch_spot.py`) and multiply the strike by it.
+   Kalshi's BRTI is approximated by the Coinbase and Kraken average. Snapshots
+   from before the spot feed existed use 0.999 and 1.0 (flagged `assumed`).
+2. **Model probability** at that strike and the market's exact resolution time.
+3. **Edges, using bid and ask, never the last trade.** Buying YES at the ask
+   earns `p - ask - fee` on average; selling YES at the bid (the same as
+   buying NO) earns `bid - p - fee`. The better of the two is `best_edge`.
+4. **Conservative edge.** The model has its own error bar: the options'
+   bid-ask spread (about half a vol point either way) and leftover basis
+   (a $25 buffer). `best_edge_cons` uses the end of that band least
+   favourable to the trade. **A gap counts only if `best_edge_cons` is at
+   least 1 cent.** The report also shows $0 and $50 buffers.
+5. **Contested markets only** (mid between 5% and 95%). In near-certain
+   markets the tick size (0.1 or 1 cent) creates fake "edges" that would tie
+   up almost $1 per contract to earn a fraction of a cent.
+
+Note what a positive edge means: the two markets disagree by more than the
+prediction market's trading costs. It is an expected value under the
+options market's probability, not a riskless arbitrage. Locking it in would
+need a Deribit hedge (more spread and fees), and the risk-neutral probability
+is not the real-world one.
+
+## Findings
+
+**Early and thin: 8 snapshots over 2.3 hours on one Saturday night
+(2026-11-28, 04:17 to 06:34 UTC), about 3,200 market observations.** These
+are first impressions to test with more data, not conclusions. Full tables:
+`reports/summary.md`.
+
+![Model vs market](reports/figures/model_vs_market.png)
+
+1. **The two markets broadly agree.** Plotted against each other, the points
+   hug the diagonal: for contested markets 12+ hours out, the typical
+   disagreement is 1 to 2.5 cents.
+
+2. **But the disagreement has a consistent shape on both venues.** Compared
+   with options, prediction markets:
+   - put **less** probability on BTC finishing above strikes below and at
+     the forward (gap of -0.7 to -2.4 cents on Kalshi, -1.8 to -3.9 cents on
+     Polymarket), and
+   - put **more** on BTC finishing above strikes 3% or more above the
+     forward (+1.2 to +2.0 cents on both).
+
+   Equivalently, the market's median BTC price at resolution sits **$54 to
+   $303 below** the options-implied median on average (range $20 to $343),
+   more for later dates. A plausible
+   reading: prediction markets price a roughly symmetric distribution around
+   the current forward, while the options smile (higher vol for low strikes)
+   implies a risk-neutral median *above* the forward. The richer right tail
+   also fits the well-known longshot bias in betting markets.
+
+3. **Kalshi: the gap does not survive costs.** For markets 12+ hours out,
+   the typical gap (1.6 cents) is smaller than spread plus fee (half-spread
+   0.5 cents plus about 1.1 cents of fee). With the model's uncertainty band,
+   0% to 1.2% of observations clear 1 cent, though there is plenty of size
+   (about 3,400 contracts at the best price).
+
+4. **Polymarket: small gaps do survive, at small size.** Polymarket's fee is
+   about 7 times lower than Kalshi's. For daily markets more than 2 days out,
+   41% of observations have a conservative edge of at least 1 cent (36% with
+   a $50 basis buffer). The typical surviving edge is 1.6 to 2.4 cents, but
+   the best quote holds only about 125 to 200 shares ($60 to $190), so the
+   expected value per market per snapshot is a few dollars.
+
+5. **Markets resolving within 2 hours look wildly mispriced, but that is
+   mostly the model's limits.** Gaps there reach 10 to 45 cents. These are
+   Polymarket's and Kalshi's hourly markets, which resolve before Deribit's
+   first daily expiry (08:00 UTC). In this range, $100 of settlement basis
+   moves the probability by 13 to 23 cents, the model spreads variance evenly
+   over a quiet overnight hour, and Polymarket's hourly books are thin
+   (median spread 78 cents). We do not count these as findings.
+
+![Gap vs time to resolution](reports/figures/gap_vs_time_to_expiry.png)
+
+![Gap over time](reports/figures/gap_over_time.png)
+
+## Assumptions and limitations
 
 - **Risk-neutral, not real-world.** Option-implied probabilities price risk;
   they include a risk premium (crash protection is expensive). A gap against
   prediction markets can be a risk premium rather than a mispricing.
 - **Settlement basis.** Deribit, Kalshi (CF BRTI) and Polymarket (Binance
-  BTC/USDT) settle on different prices and averaging windows. Near expiry,
-  a few dollars of basis can move a probability a lot.
+  BTC/USDT) settle on different prices and averaging windows. We convert at
+  the snapshot's ratio, which assumes the basis does not change before
+  resolution. BRTI is approximated by Coinbase and Kraken.
 - **Flat time.** Interpolation assumes every hour is equally volatile. BTC
   vol is higher in US hours and lower on weekends.
-- **Very short expiries** (hours) have few quotes and wide spreads; their
-  fits are the least reliable.
+- **Short horizons.** Under 2 hours, the model is extrapolating before
+  Deribit's first expiry, and basis dominates. Treat with suspicion.
+- **Liquidity.** We only use the best quote's size. Larger trades would walk
+  the book and pay more.
+- **Kalshi fee coefficient** (0.07) is assumed; see Fees.
+- **Not a hedged strategy.** Edges ignore the cost of hedging on Deribit and
+  the capital locked until resolution.
+- **Tiny sample.** One quiet weekend night. Patterns may change with BTC
+  volatility, news, and time of day.
 - **r = 0.** Matches Deribit's own convention; the carry is inside F.
 
-## Findings
+## What to improve next
 
-To be written after the comparison step.
+1. **Collect more data.** Rerun the report after one to two weeks of
+   10-minute snapshots, across weekdays and weekends.
+2. **Confirm Kalshi's fee table** from the official PDF in a browser and set
+   `--kalshi-fee` (or add maker fees if they apply).
+3. **Settle the markets.** Record actual outcomes (Binance 1-minute candle,
+   BRTI proxy) and check which side was right more often: calibration of
+   both markets against reality, which separates risk premium from mispricing.
+4. **Price the hedge.** Replicate each digital with a Deribit call spread at
+   bid/ask to turn the expected-value edge into a hedged, executable one.
+5. **Use order book depth**, not just the best quote, to size each edge.
+6. **Time-of-day volatility.** Weight the time interpolation by typical
+   intraday BTC volatility, which matters most for hourly markets.
+7. **Faster refits.** Warm-start each SVI fit from the previous snapshot's
+   parameters (`fit_svi(init=...)` already supports this) so weeks of data
+   process quickly.
+8. **Compact the data branch** into one file per day to keep the repo small.
