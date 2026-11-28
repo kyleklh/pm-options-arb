@@ -52,7 +52,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 
 import numpy as np
-from scipy.optimize import minimize
+from scipy.optimize import least_squares, minimize
 
 
 @dataclass(frozen=True)
@@ -120,8 +120,8 @@ class SVIFit:
     min_g: float             # smallest g(k) on the check grid (>= 0 means no butterfly arb)
     butterfly_ok: bool
     lee_ok: bool
-    success: bool
-    message: str
+    success: bool            # True if every no-arbitrage constraint holds
+    message: str             # which stage produced the fit, and optimizer status
 
     def summary(self) -> dict:
         d = {k: v for k, v in self.__dict__.items() if k != "params"}
@@ -150,6 +150,7 @@ def fit_svi(
     iv_bid: np.ndarray | None = None,
     iv_ask: np.ndarray | None = None,
     enforce_no_arb: bool = True,
+    init: SVI | None = None,
 ) -> SVIFit:
     """Fit SVI to implied vols `iv` at log-moneyness `k` for expiry T (years).
 
@@ -158,14 +159,19 @@ def fit_svi(
        that the parameters the optimizer sees are all of order 1. Without this,
        an expiry a few hours away (w around 1e-5) and one a year away (w
        around 0.3) would need very different tolerances.
-    2. Minimize the weighted squared error in implied vol, using SLSQP (an
-       optimizer that accepts inequality constraints). Constraints:
-       min variance >= 0, Lee wing slopes <= 2, and g(k) >= 0 on a wide grid.
-    3. Try several starting points and keep the best, because the SVI fit
-       has local minima.
+    2. Stage 1 (fast): plain weighted least squares on the implied vol errors
+       from a few starting points (the SVI fit has local minima, so one start
+       is not enough), with simple bounds but no arbitrage constraints.
+    3. Check the stage 1 result: min variance >= 0, Lee wing slopes <= 2, and
+       g(k) >= 0 on a wide grid. Real smiles usually pass, and then we are done.
+    4. Stage 2 (only if a check fails): SLSQP, an optimizer that accepts
+       inequality constraints, starting from the stage 1 answer, with all the
+       checks above imposed as constraints. The result is the closest
+       arbitrage-free SVI smile to the quotes.
 
     `weights` are usually 1 / (bid-ask spread in vol), so tight, liquid quotes
-    count more than wide ones.
+    count more than wide ones. `init` is an optional starting guess, for
+    example the same expiry's fit from the previous snapshot (much faster).
     """
     k = np.asarray(k, float)
     iv = np.asarray(iv, float)
@@ -182,10 +188,15 @@ def fit_svi(
         # Normalized -> actual: w = s^2 * w_norm(k/s)
         return SVI(a=a_ * s * s, b=b_ * s, rho=rho, m=m_ * s, sigma=sig_ * s)
 
-    def objective(x):
+    sqrt_wts = np.sqrt(wts)
+
+    def residuals(x):
         p = unpack(x)
         model_iv = np.sqrt(np.maximum(p.w(k), 1e-16) / T)
-        return float(np.sum(wts * (model_iv - iv) ** 2))
+        return sqrt_wts * (model_iv - iv)
+
+    def objective(x):
+        return float(np.sum(residuals(x) ** 2))
 
     def constraints(x):
         p = unpack(x)
@@ -200,23 +211,36 @@ def fit_svi(
 
     bounds = [(-10, 10), (1e-6, 50), (-0.999, 0.999),
               (float(y.min()) - 5, float(y.max()) + 5), (1e-3, 20)]
+    lo_b = np.array([b[0] for b in bounds])
+    hi_b = np.array([b[1] for b in bounds])
     y_min_var = float(y[np.argmin(w_mkt)])
     base = float(np.min(w_mkt)) / (s * s)
-    starts = [(base * 0.8, b0, r0, m0, sg0)
-              for b0 in (0.2, 1.0) for r0 in (-0.5, 0.0, 0.5)
-              for m0 in (0.0, y_min_var) for sg0 in (0.5, 2.0)]
+    starts = [np.array([base * 0.8, b0, r0, y_min_var, sg0])
+              for b0, r0, sg0 in [(0.3, -0.3, 1.0), (1.0, 0.0, 0.5), (0.3, 0.3, 1.0), (2.0, -0.6, 2.0)]]
+    if init is not None:
+        starts.insert(0, np.array([init.a / s**2, init.b / s, init.rho, init.m / s, init.sigma / s]))
 
-    best = None
+    # Stage 1: fast unconstrained (bounded) least squares from each start.
+    best_x, best_f = None, np.inf
     for x0 in starts:
-        res = minimize(objective, x0, method="SLSQP", bounds=bounds,
+        x0 = np.clip(x0, lo_b + 1e-9, hi_b - 1e-9)
+        r = least_squares(residuals, x0, bounds=(lo_b, hi_b), method="trf",
+                          x_scale="jac", max_nfev=2000)
+        f = objective(r.x)
+        if f < best_f:
+            best_x, best_f = r.x, f
+    stage = "least_squares"
+    message = "unconstrained fit already arbitrage free"
+
+    # Stage 2: only if the unconstrained answer breaks an arbitrage check.
+    if np.any(constraints(best_x) < -1e-9):
+        res = minimize(objective, best_x, method="SLSQP", bounds=bounds,
                        constraints=[{"type": "ineq", "fun": constraints}],
-                       options={"maxiter": 500, "ftol": 1e-14})
-        feasible = np.all(constraints(res.x) >= -1e-7)
-        score = (feasible, -res.fun)
-        if best is None or score > best[0]:
-            best = (score, res)
-    (feasible, _), res = best
-    p = unpack(res.x)
+                       options={"maxiter": 1000, "ftol": 1e-14})
+        stage, message = "slsqp", str(res.message)
+        best_x = res.x
+    feasible = bool(np.all(constraints(best_x) >= -1e-7))
+    p = unpack(best_x)
 
     model_iv = p.implied_vol(k, T)
     err = model_iv - iv
@@ -231,5 +255,5 @@ def fit_svi(
                   rmse_vol=float(np.sqrt(np.mean(err**2))),
                   max_err_vol=float(np.max(np.abs(err))),
                   frac_in_spread=frac_in, min_g=min_g, butterfly_ok=bfly_ok,
-                  lee_ok=lee_ok, success=bool(res.success and feasible),
-                  message=str(res.message))
+                  lee_ok=lee_ok, success=feasible,
+                  message=f"{stage}: {message}")
