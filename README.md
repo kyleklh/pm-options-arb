@@ -19,7 +19,7 @@ places trades.
 
 - [x] Environment, repo, and project layout
 - [x] Fetchers (Deribit, Polymarket, Kalshi)
-- [ ] Snapshot logger (cron every 10 minutes)
+- [x] Snapshot logger (run every 10 minutes by a scheduler)
 - [ ] Pricing (SVI smile fit, digital probabilities, expiry interpolation)
 - [ ] Comparison (matching, gaps after fees and spread, plots)
 - [ ] Validation tests
@@ -106,6 +106,39 @@ Every request goes through `http.py`: 20 second timeout, retries with
 exponential backoff (1s, 2s, 4s, 8s) on HTTP 429, 5xx and network errors, and
 a single `FetchError` when it finally gives up. A snapshot makes about ten
 requests in total, well under every venue's documented limit.
+
+## Snapshot logger
+
+```bash
+.venv/Scripts/python -m pm_options_arb.logger              # all feeds
+.venv/Scripts/python -m pm_options_arb.logger --feeds kalshi
+```
+
+Each run fetches all three feeds once, saves one parquet file per feed under
+`data/snapshots/<feed>/date=YYYY-MM-DD/`, appends a status line to
+`data/snapshots/runs.jsonl`, and exits. A failing feed is logged (to
+`logs/logger.log`) and skipped; the others are still saved. Exit code is 1
+only if every feed failed. One run is about 120 KB on disk.
+
+Load the data back:
+
+```python
+from pm_options_arb.storage import load_snapshots, load_runs
+deribit = load_snapshots("deribit")          # all snapshots, with snapshot_time
+kalshi = load_snapshots("kalshi", start="2026-11-28")
+load_runs()                                  # one row per run: gaps and failures
+```
+
+### Scheduling every 10 minutes
+
+A scheduler starts the logger on a timetable. On Linux/macOS that is `cron`
+(`*/10 * * * *` means "every 10th minute"). On Windows it is Task Scheduler:
+
+```
+schtasks /Create /TN "pm-options-arb logger" /SC MINUTE /MO 10 /TR "C:\path\to\pm-options-arb\.venv\Scripts\python.exe -m pm_options_arb.logger"
+```
+
+A local scheduler only runs while the computer is on and awake.
 
 ## Method, assumptions, limitations, findings
 
