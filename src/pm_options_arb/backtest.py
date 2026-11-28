@@ -68,7 +68,12 @@ log = logging.getLogger(__name__)
 DATASET = storage.ROOT / "data" / "backtest_dataset.parquet"
 REPORTS = storage.ROOT / "reports"
 
-ENTRY_HORIZONS_H = (24, 6)
+ENTRY_HORIZONS_H = (24, 12, 6, 3)
+# The settings that count are chosen only among the horizons declared before
+# any result was seen. 12 and 3 hours were added afterwards to see whether the
+# edge changes smoothly with time; they are reported but never chosen.
+PREDECLARED_HORIZONS_H = (24, 6)
+MAKER_WINDOW_H = 2.0   # how long a resting limit order waits for a fill
 SPLIT_DATE = pd.Timestamp("2026-08-01", tz="UTC")   # declared before seeing results
 BUFFERS_USD = (0.0, 25.0, 50.0)
 THRESHOLDS = (0.005, 0.01, 0.02, 0.03, 0.05)
@@ -103,14 +108,20 @@ def _price_rows_kalshi(event_ticker: str, t: pd.Timestamp, index_t: float) -> pd
     m = m[np.abs(m["strike"] / index_t - 1) <= KALSHI_STRIKE_RANGE].sort_values("strike")
     step = max(1, int(np.ceil(len(m) / KALSHI_MAX_STRIKES)))
     m = m.iloc[::step].copy()
-    bids, asks = [], []
+    bids, asks, highs, lows = [], [], [], []
     for tk, api, res in zip(m["market_id"], m["api"], m["resolution_time"]):
         c = H.kalshi_candles(tk, api, res)
         b = H.value_at(c, t, "yes_bid", max_age_h=1.5)
         a = H.value_at(c, t, "yes_ask", max_age_h=1.5)
         bids.append(b if b and b > 0 else np.nan)
         asks.append(a if a and a < 1 else np.nan)
+        # Trades AFTER entry, used only to decide whether a resting limit
+        # order would have been filled (maker test), never to make a signal.
+        after = c[(c["time"] > t) & (c["time"] <= t + pd.Timedelta(hours=MAKER_WINDOW_H))]
+        highs.append(after["trade_high"].max())
+        lows.append(after["trade_low"].min())
     m["yes_bid"], m["yes_ask"] = bids, asks
+    m["trade_high_after"], m["trade_low_after"] = highs, lows
     m["price"] = (m["yes_bid"] + m["yes_ask"]) / 2
     m["basis_ratio"] = 1.0
     return m
@@ -347,7 +358,7 @@ def grid(ds: pd.DataFrame, sample: str) -> pd.DataFrame:
     d = ds[ds["sample"] == sample]
     rows = []
     for venue in sorted(d["venue"].unique()):
-        for h in ENTRY_HORIZONS_H:
+        for h in sorted(d["horizon_h"].unique(), reverse=True):
             for b in BUFFERS_USD:
                 for th in THRESHOLDS:
                     m = metrics(simulate(d, venue, h, th, b))
@@ -360,7 +371,8 @@ def choose(is_grid: pd.DataFrame) -> pd.DataFrame:
     """Pre-declared rule: per venue, the in-sample setting with the highest
     daily t-statistic among those with at least MIN_IS_TRADES trades on at
     least MIN_IS_DAYS days."""
-    ok = is_grid[(is_grid["trades"] >= MIN_IS_TRADES) & (is_grid["days"] >= MIN_IS_DAYS)]
+    ok = is_grid[(is_grid["trades"] >= MIN_IS_TRADES) & (is_grid["days"] >= MIN_IS_DAYS)
+                 & is_grid["horizon_h"].isin(PREDECLARED_HORIZONS_H)]
     ok = ok.dropna(subset=["daily_t_stat"])
     return ok.loc[ok.groupby("venue")["daily_t_stat"].idxmax()]
 
@@ -404,6 +416,71 @@ def naive_longshot(ds: pd.DataFrame, venue: str, horizon: int,
     t["edge"] = t["yes_bid"] - t["model_p"] - t["fee_sell"]  # what the model would have said
     t["capital"] = 1 - t["yes_bid"]
     return t
+
+
+def split_by_longshot(t: pd.DataFrame) -> pd.DataFrame:
+    """Label each model-rule trade: would the blind long-shot rule also have
+    made it (selling YES on a 5 to 20 cent mid)? Profit on the trades it would
+    NOT have made is what the model adds beyond the long-shot bias."""
+    t = t.copy()
+    t["longshot_overlap"] = t["side"].eq("sell_yes") & t["mid"].between(*LONGSHOT_MIDS)
+    return t
+
+
+def simulate_maker(ds: pd.DataFrame, horizon: int, threshold: float, buffer: float,
+                   window_h: float = MAKER_WINDOW_H) -> pd.DataFrame:
+    """Kalshi limit-order (maker) version of the rule.
+
+    Instead of paying the spread and the taker fee, POST an order at the
+    current quote and wait `window_h` hours:
+      sell YES: rest an offer at the ask, if  ask - p_hi >= threshold
+      buy YES:  rest a bid at the bid,    if  p_lo - bid >= threshold
+    Kalshi charges makers nothing on these markets (compare.py), so the whole
+    gap is the edge if the order fills.
+
+    When is it filled? Hourly candles do not show the queue, so we use a
+    strict rule: only if some later trade printed THROUGH our price (above
+    our offer, or below our bid). A trade exactly at our price might have
+    filled someone ahead of us in the queue, so it does not count.
+
+    The catch, adverse selection: a resting offer gets taken when buyers
+    rush in, which is often right before BTC rises. So filled orders are not
+    a random sample of posted ones. Comparing the profit of filled orders
+    with the edge we expected when posting measures that cost.
+    """
+    d = with_quotes(ds[(ds["venue"] == "kalshi") & (ds["horizon_h"] == horizon)])
+    d = d[d["mid"].between(*CONTESTED)].copy()
+    if d.empty or "trade_high_after" not in d:
+        return d.iloc[0:0]
+    lo, hi = d[f"p_lo_b{buffer:g}"], d[f"p_hi_b{buffer:g}"]
+    e_sell, e_buy = d["yes_ask"] - hi, lo - d["yes_bid"]
+    d["side"] = np.where(e_buy >= e_sell, "buy_yes", "sell_yes")
+    d["edge"] = np.maximum(e_buy, e_sell)
+    t = d[d["edge"] >= threshold].copy()
+    sell = t["side"].eq("sell_yes")
+    t["limit"] = np.where(sell, t["yes_ask"], t["yes_bid"])
+    tick = 0.01 - 1e-9
+    t["filled"] = np.where(sell, t["trade_high_after"] >= t["limit"] + tick,
+                           t["trade_low_after"] <= t["limit"] - tick)
+    t["pnl"] = np.where(sell, t["limit"] - t["outcome"], t["outcome"] - t["limit"])
+    t["capital"] = np.where(sell, 1 - t["limit"], t["limit"])
+    return t
+
+
+def maker_table(ds: pd.DataFrame, buffer: float = 25.0) -> pd.DataFrame:
+    rows = []
+    for sample in ("in_sample", "out_of_sample"):
+        for h in sorted(ds["horizon_h"].unique(), reverse=True):
+            for th in (0.01, 0.02, 0.03):
+                t = simulate_maker(ds[ds["sample"] == sample], int(h), th, buffer)
+                if t.empty:
+                    continue
+                f = t[t["filled"]]
+                rows.append({"sample": sample, "horizon_h": int(h), "threshold_c": 100 * th,
+                             "posted": len(t), "fill_rate": round(len(f) / len(t), 3),
+                             "pnl_if_all_filled_c": round(100 * t["pnl"].mean(), 2),
+                             **metrics(f), "mean_pnl_95ci_c": pnl_ci(f)})
+    return pd.DataFrame(rows)
 
 
 def report(ds: pd.DataFrame) -> str:
@@ -452,7 +529,40 @@ def report(ds: pd.DataFrame) -> str:
               "### Model-free benchmark: always sell YES on long shots (mid 5 to 20 cents)", "",
               "If this earns as much as the model rule, the profit comes from the "
               "favorite-longshot bias, not from the options model.", "",
-              _md(pd.DataFrame(bench)), "",
+              _md(pd.DataFrame(bench)), ""]
+    split_rows, horizon_rows = [], []
+    for _, c in chosen.iterrows():
+        for h in sorted(ds["horizon_h"].unique(), reverse=True):
+            for sample in ("in_sample", "out_of_sample"):
+                t = simulate(ds[ds["sample"] == sample], c["venue"], int(h),
+                             c["threshold_c"] / 100, c["buffer_usd"])
+                horizon_rows.append({"venue": c["venue"], "horizon_h": int(h), "sample": sample,
+                                     **metrics(t), "mean_pnl_95ci_c": pnl_ci(t)})
+                if t.empty:
+                    continue
+                t = split_by_longshot(t)
+                for overlap, g in t.groupby("longshot_overlap"):
+                    split_rows.append({"venue": c["venue"], "horizon_h": int(h), "sample": sample,
+                                       "trades_are": "long shots sold" if overlap else "everything else",
+                                       **metrics(g), "mean_pnl_95ci_c": pnl_ci(g)})
+    parts += ["### Does the model add anything beyond the long-shot bias?", "",
+              "The model rule's trades (chosen threshold and buffer), split into the ones the blind "
+              "long-shot rule would also have made and everything else (buying favorites, "
+              "near-the-money strikes, selling YES above 20 cents). Profit on 'everything else' "
+              "is skill the bias cannot explain.", "",
+              _md(pd.DataFrame(split_rows)), "",
+              "### By entry time (chosen threshold and buffer)", "",
+              f"Only {', '.join(map(str, PREDECLARED_HORIZONS_H))} hours were declared before the "
+              "first results; other horizons were added later to see whether the edge changes "
+              "smoothly with time to resolution, and are never used to choose settings.", "",
+              _md(pd.DataFrame(horizon_rows)), "",
+              f"### Kalshi limit orders instead of taking the quote ($25 buffer, {MAKER_WINDOW_H:g}h wait)", "",
+              "Post at the current quote, pay no fee and no spread, and count a fill only if a later "
+              "trade printed through our price. pnl_if_all_filled_c is what posted orders would have "
+              "earned had every one filled; the gap to mean_pnl_c (filled only) is the cost of "
+              "adverse selection. See simulate_maker.", ""]
+    mk = maker_table(ds)
+    parts += [_md(mk) if not mk.empty else "No fill data in this dataset (rebuild it).", "",
               "### Polymarket sensitivity to the assumed spread (chosen settings, out-of-sample)", ""]
     sens = []
     for hs in (0.005, 0.01, 0.015):

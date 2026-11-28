@@ -143,6 +143,33 @@ def test_naive_longshot_benchmark_sells_only_long_shots():
     assert t.iloc[1].pnl == pytest.approx(0.14 - 1 - 0.07 * 0.14 * 0.86)
 
 
+def test_split_by_longshot_labels_overlap():
+    t = pd.DataFrame({"side": ["sell_yes", "sell_yes", "buy_yes"], "mid": [0.10, 0.40, 0.10]})
+    assert list(B.split_by_longshot(t)["longshot_overlap"]) == [True, False, False]
+
+
+def test_simulate_maker_fills_only_when_traded_through():
+    ds = make_ds([
+        # model 0.30 (band 0.29 to 0.31), ask 0.40: post a sell at 0.40
+        {"yes_bid": 0.38, "yes_ask": 0.40, "model_p": 0.30, "outcome": 0,
+         "trade_high_after": 0.42, "trade_low_after": 0.37},                 # traded through: filled
+        {"yes_bid": 0.38, "yes_ask": 0.40, "model_p": 0.30, "outcome": 0,
+         "trade_high_after": 0.40, "trade_low_after": 0.37},                 # only touched: not filled
+        # model 0.60, bid 0.50: post a buy at 0.50
+        {"yes_bid": 0.50, "yes_ask": 0.52, "model_p": 0.60, "outcome": 1,
+         "trade_high_after": 0.55, "trade_low_after": 0.48},                 # filled
+        {"yes_bid": 0.49, "yes_ask": 0.51, "model_p": 0.50, "outcome": 1,
+         "trade_high_after": 0.60, "trade_low_after": 0.40},                 # no edge: not posted
+    ])
+    t = B.simulate_maker(ds, 24, threshold=0.02, buffer=25.0)
+    assert len(t) == 3
+    assert list(t["filled"]) == [True, False, True]
+    assert list(t["side"]) == ["sell_yes", "sell_yes", "buy_yes"]
+    assert t.iloc[0].pnl == pytest.approx(0.40)          # sold at 0.40, NO won, no maker fee
+    assert t.iloc[2].pnl == pytest.approx(1 - 0.50)
+    assert t.iloc[0].edge == pytest.approx(0.40 - 0.31)
+
+
 def test_polymarket_spread_assumption_and_wide_books():
     ds = make_ds([{"venue": "polymarket", "price": 0.40, "yes_bid": np.nan, "yes_ask": np.nan,
                    "model_p": 0.50, "outcome": 1, "fee_rate": 0.01, "fees_enabled": True},
@@ -160,8 +187,9 @@ def test_metrics_and_choice():
     assert m["trades"] == 60 and m["days"] == 30 and m["win_rate"] == 0.5
     assert m["total_pnl_usd"] == pytest.approx(0.9)
     grid = pd.DataFrame([
-        {"venue": "kalshi", "trades": 500, "days": 100, "daily_t_stat": 1.0},
-        {"venue": "kalshi", "trades": 10, "days": 5, "daily_t_stat": 9.0},     # too few trades
-        {"venue": "kalshi", "trades": 300, "days": 80, "daily_t_stat": 2.5},
+        {"venue": "kalshi", "horizon_h": 24, "trades": 500, "days": 100, "daily_t_stat": 1.0},
+        {"venue": "kalshi", "horizon_h": 6, "trades": 10, "days": 5, "daily_t_stat": 9.0},   # too few trades
+        {"venue": "kalshi", "horizon_h": 6, "trades": 300, "days": 80, "daily_t_stat": 2.5},
+        {"venue": "kalshi", "horizon_h": 3, "trades": 300, "days": 80, "daily_t_stat": 4.0},  # not pre-declared
     ])
     assert B.choose(grid)["daily_t_stat"].iloc[0] == 2.5

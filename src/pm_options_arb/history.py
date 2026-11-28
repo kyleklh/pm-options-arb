@@ -206,17 +206,19 @@ def kalshi_event_markets(event_ticker: str) -> pd.DataFrame:
     })
 
 
-def _candle_value(c: dict, side: str) -> float | None:
-    """YES bid/ask close from a candle in either API format."""
+def _candle_value(c: dict, side: str, field: str = "close") -> float | None:
+    """One field (close, high, low) of a candle's YES bid, YES ask or trade
+    price, in either API format (live: "close_dollars", historical: "close")."""
     d = c.get(side) or {}
-    v = d.get("close_dollars", d.get("close"))
+    v = d.get(f"{field}_dollars", d.get(field))
     return None if v in (None, "") else float(v)
 
 
 def kalshi_candles(ticker: str, api: str, resolution_time: pd.Timestamp,
                    lookback_h: float = 50) -> pd.DataFrame:
-    """Hourly YES bid/ask closes for one market. Each row's `time` is the end
-    of the hour; the bid/ask are the last quotes in that hour."""
+    """Hourly candles for one market. Each row's `time` is the end of the
+    hour; yes_bid / yes_ask are the last quotes in that hour, trade_high /
+    trade_low the highest and lowest trade prices in it (empty if no trade)."""
     end = int(resolution_time.timestamp())
     params = {"start_ts": end - int(lookback_h * 3600), "end_ts": end, "period_interval": 60}
     if api == "historical":
@@ -225,9 +227,10 @@ def kalshi_candles(ticker: str, api: str, resolution_time: pd.Timestamp,
         url, folder = f"{KALSHI}/series/{ticker.split('-')[0]}/markets/{ticker}/candlesticks", "kalshi"
     data = cached_json(url, params, folder=folder)
     rows = [{"time": pd.Timestamp(c["end_period_ts"], unit="s", tz="UTC"),
-             "yes_bid": _candle_value(c, "yes_bid"), "yes_ask": _candle_value(c, "yes_ask")}
+             "yes_bid": _candle_value(c, "yes_bid"), "yes_ask": _candle_value(c, "yes_ask"),
+             "trade_high": _candle_value(c, "price", "high"), "trade_low": _candle_value(c, "price", "low")}
             for c in data.get("candlesticks", [])]
-    return pd.DataFrame(rows, columns=["time", "yes_bid", "yes_ask"])
+    return pd.DataFrame(rows, columns=["time", "yes_bid", "yes_ask", "trade_high", "trade_low"])
 
 
 # ---------------------------------------------------------------- Deribit
