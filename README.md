@@ -47,12 +47,36 @@ Run the tests:
 .venv/Scripts/python -m pytest
 ```
 
+## Learn by poking at it: the walkthrough notebook
+
+[`notebooks/01_walkthrough.ipynb`](notebooks/01_walkthrough.ipynb) follows one
+real snapshot through the whole pipeline: option prices to implied vols, the
+SVI fit, the butterfly check, the implied distribution, P(BTC above K), time
+interpolation, and the comparison with Polymarket, with plain-language
+explanations, cells to change and rerun, and exercises at the end. It is
+saved with its outputs, so GitHub shows it fully rendered.
+
+```bash
+# one-time: register the project's Python as a Jupyter kernel
+.venv/Scripts/python -m ipykernel install --prefix .venv --name pm-options-arb --display-name "Python (pm-options-arb)"
+# then
+.venv/Scripts/python -m jupyter lab
+```
+
+Pick the "Python (pm-options-arb)" kernel. Start Jupyter through the
+project's Python as shown: if another Python on the machine also has Jupyter
+installed, the plain `jupyter` command may start that one, which cannot see
+this project's code.
+
 ## Layout
 
 ```
-src/pm_options_arb/   library code (fetchers, pricing, comparison)
+src/pm_options_arb/   library code (fetchers, pricing, comparison, backtest)
 data/snapshots/       timestamped parquet snapshots (not committed)
-notebooks/            exploration and plots
+data/remote/          clone of the cloud data branch (not committed)
+data/history/         cached historical API responses (not committed)
+notebooks/            the guided walkthrough
+reports/              summary tables and figures
 tests/                unit tests
 ```
 
