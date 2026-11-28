@@ -131,6 +131,18 @@ def test_simulate_buy_and_sell_pnl():
     assert sell.side == "sell_yes" and sell.pnl == pytest.approx(0.60 - 1 - fee_sell)
 
 
+def test_naive_longshot_benchmark_sells_only_long_shots():
+    ds = make_ds([
+        {"yes_bid": 0.09, "yes_ask": 0.11, "model_p": 0.50, "outcome": 0},   # long shot, sold, wins
+        {"yes_bid": 0.14, "yes_ask": 0.16, "model_p": 0.50, "outcome": 1},   # long shot, sold, loses
+        {"yes_bid": 0.49, "yes_ask": 0.51, "model_p": 0.50, "outcome": 0},   # not a long shot
+    ])
+    t = B.naive_longshot(ds, "kalshi", 24)
+    assert len(t) == 2 and (t["side"] == "sell_yes").all()
+    assert t.iloc[0].pnl == pytest.approx(0.09 - 0.07 * 0.09 * 0.91)
+    assert t.iloc[1].pnl == pytest.approx(0.14 - 1 - 0.07 * 0.14 * 0.86)
+
+
 def test_polymarket_spread_assumption_and_wide_books():
     ds = make_ds([{"venue": "polymarket", "price": 0.40, "yes_bid": np.nan, "yes_ask": np.nan,
                    "model_p": 0.50, "outcome": 1, "fee_rate": 0.01, "fees_enabled": True},

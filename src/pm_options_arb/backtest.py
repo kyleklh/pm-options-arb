@@ -384,6 +384,28 @@ def _md(df: pd.DataFrame) -> str:
     return "\n".join([head, sep, *body])
 
 
+LONGSHOT_MIDS = (0.05, 0.20)
+
+
+def naive_longshot(ds: pd.DataFrame, venue: str, horizon: int,
+                   half_spread: float = POLY_HALF_SPREAD) -> pd.DataFrame:
+    """Model-free benchmark: sell YES at the bid on every long shot (mid 5 to
+    20 cents), no options model at all.
+
+    Why: prediction markets are known to overprice long shots (the
+    favorite-longshot bias). If this dumb rule earns as much as the model rule,
+    the model is not adding anything; the profit just comes from the bias.
+    """
+    d = with_quotes(ds[(ds["venue"] == venue) & (ds["horizon_h"] == horizon)], half_spread)
+    t = d[d["mid"].between(*LONGSHOT_MIDS)].copy()
+    t["fee_sell"] = fees(t, t["yes_bid"])
+    t["side"] = "sell_yes"
+    t["pnl"] = t["yes_bid"] - t["outcome"] - t["fee_sell"]
+    t["edge"] = t["yes_bid"] - t["model_p"] - t["fee_sell"]  # what the model would have said
+    t["capital"] = 1 - t["yes_bid"]
+    return t
+
+
 def report(ds: pd.DataFrame) -> str:
     from . import plots
     parts = ["# Backtest and calibration report", "",
@@ -419,8 +441,18 @@ def report(ds: pd.DataFrame) -> str:
                          c["threshold_c"] / 100, c["buffer_usd"])
             oos_rows.append({"venue": c["venue"], "sample": sample, **metrics(t),
                              "mean_pnl_95ci_c": pnl_ci(t)})
+    bench = []
+    for _, c in chosen.iterrows():
+        for sample in ("in_sample", "out_of_sample"):
+            t = naive_longshot(ds[ds["sample"] == sample], c["venue"], int(c["horizon_h"]))
+            bench.append({"venue": c["venue"], "horizon_h": int(c["horizon_h"]), "sample": sample,
+                          **metrics(t), "mean_pnl_95ci_c": pnl_ci(t)})
     parts += ["### Chosen settings: in-sample vs out-of-sample (the honest result)", "",
               _md(pd.DataFrame(oos_rows)), "",
+              "### Model-free benchmark: always sell YES on long shots (mid 5 to 20 cents)", "",
+              "If this earns as much as the model rule, the profit comes from the "
+              "favorite-longshot bias, not from the options model.", "",
+              _md(pd.DataFrame(bench)), "",
               "### Polymarket sensitivity to the assumed spread (chosen settings, out-of-sample)", ""]
     sens = []
     for hs in (0.005, 0.01, 0.015):

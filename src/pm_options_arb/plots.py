@@ -210,7 +210,7 @@ def backtest_pnl_plot(ds: pd.DataFrame, chosen: pd.DataFrame, simulate, split, p
         ax.plot(daily.index, daily.values, color=VENUE_COLOR[c["venue"]], lw=2, label=label)
         ax.annotate(VENUE_NAME[c["venue"]], (daily.index[-1], daily.values[-1]), xytext=(6, 0),
                     textcoords="offset points", va="center", fontsize=9, color=INK)
-    ax.set_ylabel("Cumulative profit, $ (one $1 contract per trade)")
+    ax.set_ylabel(r"Cumulative profit in USD (one \$1 contract per trade)")
     ax.set_xlabel("Resolution date")
     ax.legend(loc="upper left")
     fig.suptitle("Strategy backtest with settings chosen in-sample", x=0.01, ha="left",
