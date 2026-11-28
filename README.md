@@ -384,6 +384,22 @@ options market's probability, not a riskless arbitrage. Locking it in would
 need a Deribit hedge (more spread and fees), and the risk-neutral probability
 is not the real-world one.
 
+## Live forward test (`settle.py`)
+
+```bash
+.venv/Scripts/python -m pm_options_arb.settle   # also runs as part of the report
+```
+
+The cleanest test of the strategy, because nothing is reconstructed: the
+logger recorded the real bid, ask and model every 10 minutes. Once a market
+resolves, we fetch its outcome from the venue (kept in `data/outcomes.parquet`;
+the venues keep results permanently, so this can run any time later) and
+score the **first** snapshot where the conservative edge reached 1 cent,
+which is when someone following the rule would have traded. It also compares
+the Brier score of market and model 24 hours before resolution. This needs
+weeks of logging before it says anything; the report includes it
+automatically.
+
 ## Findings
 
 **Early and thin: 8 snapshots over 2.3 hours on one Saturday night
@@ -468,15 +484,15 @@ are first impressions to test with more data, not conclusions. Full tables:
    both the fee and the spread, but it only fills when someone chooses to
    trade against you, which tends to happen just before the price moves
    against you ("adverse selection"). The backtest data can estimate this.
-3. **Settle the markets.** Record actual outcomes (Binance 1-minute candle,
-   BRTI proxy) and check which side was right more often: calibration of
-   both markets against reality, which separates risk premium from mispricing.
+3. ~~**Settle the markets.**~~ Done: `settle.py` (live forward test) and
+   `backtest.py` (historical calibration), see below.
 4. **Price the hedge.** Replicate each digital with a Deribit call spread at
    bid/ask to turn the expected-value edge into a hedged, executable one.
 5. **Use order book depth**, not just the best quote, to size each edge.
 6. **Time-of-day volatility.** Weight the time interpolation by typical
    intraday BTC volatility, which matters most for hourly markets.
-7. **Faster refits.** Warm-start each SVI fit from the previous snapshot's
-   parameters (`fit_svi(init=...)` already supports this) so weeks of data
-   process quickly.
+7. ~~**Faster refits.**~~ Partly done: each snapshot's comparison is cached
+   (`data/comparison_cache/`), so only new snapshots are fitted. Warm-starting
+   fits from the previous snapshot (`fit_svi(init=...)`) would speed up the
+   first run further.
 8. **Compact the data branch** into one file per day to keep the repo small.

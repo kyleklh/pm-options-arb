@@ -8,7 +8,9 @@ Steps:
    clone first with: git -C data/remote pull
 2. For each snapshot: fit the Deribit surface, price every Polymarket and
    Kalshi market, compute gaps and edges (compare.py).
-3. Write:
+3. Settle every logged market that has resolved and score the live signals
+   (settle.py).
+4. Write:
    - data/comparison.parquet   one tidy row per (snapshot, market)
    - reports/summary.md        the tables below, in Markdown
    - reports/figures/*.png     the three plots (plots.py)
@@ -22,7 +24,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import compare, plots, storage
+from . import compare, plots, settle, storage
 
 ROOT = storage.ROOT
 
@@ -37,7 +39,8 @@ def _md_table(df: pd.DataFrame) -> str:
     return "\n".join([head, sep, *rows])
 
 
-def write_summary(cmp: pd.DataFrame, path: Path, kalshi_coef: float, buffer: float) -> str:
+def write_summary(cmp: pd.DataFrame, path: Path, kalshi_coef: float, buffer: float,
+                  outcomes: pd.DataFrame | None = None) -> str:
     snaps = cmp["snapshot_time"]
     parts = [
         "# Comparison summary",
@@ -65,6 +68,18 @@ def write_summary(cmp: pd.DataFrame, path: Path, kalshi_coef: float, buffer: flo
     ]
     ms = compare.median_shift_table(cmp)
     parts.append(_md_table(ms) if not ms.empty else "Not enough contested strikes.")
+    parts += ["", "## Live forward test (settled markets only)", "",
+              "First signal per market (conservative edge >= 1 cent), scored against the real "
+              "outcome at the real bid/ask seen then. See settle.py.", ""]
+    if outcomes is not None and not outcomes.empty:
+        scored = settle.score(settle.first_signals(cmp), outcomes)
+        fs = settle.forward_summary(scored)
+        parts.append(_md_table(fs) if not fs.empty else "No settled signals yet.")
+        cal = settle.live_calibration(cmp, outcomes)
+        parts += ["", "Live calibration 24 hours before resolution (lower Brier is better):", "",
+                  _md_table(cal) if not cal.empty else "Not enough settled markets yet."]
+    else:
+        parts.append("No outcomes fetched yet.")
     text = "\n".join(parts) + "\n"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
@@ -88,7 +103,13 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     out_parquet = ROOT / "data" / "comparison.parquet"
     cmp.to_parquet(out_parquet, index=False)
-    text = write_summary(cmp, args.out / "summary.md", args.kalshi_fee, args.basis_buffer)
+    outcomes = None
+    try:  # settle any logged markets that have resolved (results are kept forever)
+        markets = cmp.drop_duplicates(["venue", "market_id"])[["venue", "event_id", "market_id", "resolution_time"]]
+        outcomes = settle.update_outcomes(markets)
+    except Exception as e:
+        logging.warning("Settling outcomes failed, report continues without them: %s", e)
+    text = write_summary(cmp, args.out / "summary.md", args.kalshi_fee, args.basis_buffer, outcomes)
     figs = plots.make_all(cmp, args.out / "figures")
     print(text)
     print(f"Wrote {out_parquet}, {args.out / 'summary.md'} and {len(figs)} figures.")
