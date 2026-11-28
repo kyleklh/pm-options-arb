@@ -140,6 +140,78 @@ schtasks /Create /TN "pm-options-arb logger" /SC MINUTE /MO 10 /TR "C:\path\to\p
 
 A local scheduler only runs while the computer is on and awake.
 
+### Running in the cloud for free: GitHub Actions + cron-job.org
+
+`.github/workflows/snapshot.yml` runs the logger on GitHub's servers and
+commits each snapshot to a separate `data` branch, so your computer can be
+off. Free and unlimited for **public** repos.
+
+Why two services: GitHub's built-in schedule is low priority and often starts
+5 to 20 minutes late or skips runs. cron-job.org is a free timer that calls
+GitHub's API every 10 minutes to start the workflow on demand, and those runs
+begin within seconds. The workflow also keeps an hourly GitHub schedule as a
+backup in case cron-job.org stops.
+
+One-time setup:
+
+1. **Create the GitHub repo.** On github.com, create a new **public**,
+   empty repo named `pm-options-arb` (no README, no license). Then push:
+   ```bash
+   git remote add origin https://github.com/<you>/pm-options-arb.git
+   git push -u origin main data
+   ```
+2. **Test one run.** On GitHub: Actions tab, "snapshot", "Run workflow". It
+   should finish in about a minute and add files to the `data` branch. This
+   also confirms all three APIs answer from GitHub's (US) servers.
+3. **Make a token for cron-job.org.** GitHub: Settings, Developer settings,
+   Personal access tokens, Fine-grained tokens, Generate new token.
+   - Repository access: *Only select repositories*, choose `pm-options-arb`.
+   - Permissions: *Actions: Read and write*. Nothing else.
+   - Set an expiry (e.g. 1 year) and note the date to renew it.
+
+   This token can only start and read workflows in this one repo, so if it
+   ever leaked the damage would be limited to someone triggering extra
+   snapshots. Never commit it to the repo.
+4. **Create the cron-job.org job.** Sign up (free), then Create cronjob:
+   - URL: `https://api.github.com/repos/<you>/pm-options-arb/actions/workflows/snapshot.yml/dispatches`
+   - Schedule: every 10 minutes
+   - Advanced: request method `POST`
+   - Headers:
+     - `Authorization: Bearer <your token>`
+     - `Accept: application/vnd.github+json`
+     - `X-GitHub-Api-Version: 2022-11-28`
+   - Request body: `{"ref":"main"}`
+
+   A successful call returns HTTP 204 (no content). Check that new runs
+   appear in the Actions tab.
+
+Getting the data onto your machine:
+
+```bash
+# first time
+git clone --branch data --single-branch https://github.com/<you>/pm-options-arb.git data/remote
+# later, to update
+git -C data/remote pull
+```
+
+```python
+from pathlib import Path
+from pm_options_arb.storage import load_snapshots, load_runs
+base = Path("data/remote/snapshots")
+kalshi = load_snapshots("kalshi", base=base)
+load_runs(base=base)   # spot gaps and failures
+```
+
+Things to know:
+- Each run adds about 120 KB, so roughly 500 MB per month on the `data`
+  branch. That is fine for a few months; later we will combine each day's
+  files into one to keep the repo small.
+- GitHub turns off scheduled workflows in public repos after 60 days with no
+  repo activity. The snapshot commits count as activity, so this should not
+  trigger while it is running.
+- If every feed fails in a run, the job is marked failed and GitHub emails
+  you. Partial failures are only recorded in `runs.jsonl`.
+
 ## Method, assumptions, limitations, findings
 
 To be written as each piece is built.
