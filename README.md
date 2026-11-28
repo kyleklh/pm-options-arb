@@ -20,7 +20,7 @@ places trades.
 - [x] Environment, repo, and project layout
 - [x] Fetchers (Deribit, Polymarket, Kalshi)
 - [x] Snapshot logger (run every 10 minutes by a scheduler)
-- [ ] Pricing (SVI smile fit, digital probabilities, expiry interpolation)
+- [x] Pricing (SVI smile fit, digital probabilities, expiry interpolation)
 - [ ] Comparison (matching, gaps after fees and spread, plots)
 - [ ] Validation tests
 - [ ] Findings
@@ -212,6 +212,123 @@ Things to know:
 - If every feed fails in a run, the job is marked failed and GitHub emails
   you. Partial failures are only recorded in `runs.jsonl`.
 
-## Method, assumptions, limitations, findings
+## Method: from option prices to P(BTC > K at time T)
 
-To be written as each piece is built.
+```python
+from pm_options_arb.storage import load_snapshots
+from pm_options_arb.surface import fit_surface
+
+d = load_snapshots("deribit")
+snap = d[d.snapshot_time == d.snapshot_time.max()]   # one snapshot
+surf = fit_surface(snap)                            # about 2 seconds
+surf.diagnostics()                                  # fit quality per expiry
+surf.prob_above([58_000, 60_000, 62_000], "2026-12-01 17:00Z")
+```
+
+### Step 1: quotes to implied volatilities (`bs.py`, `surface.prepare_quotes`)
+
+Every option price can be translated into an implied volatility: the sigma
+that makes the Black-Scholes formula give that price. We use the forward
+version of the formula (Black-76), because Deribit quotes each expiry
+against its own forward price F, which already contains interest rates and
+the futures basis. We use r = 0 and a 365 day year.
+
+Deribit quotes in BTC, so we convert to USD first: USD price = BTC price x F.
+We checked this convention: Deribit's own mark prices match Black-76 / F to
+within one price tick (median error 0.0000085 BTC).
+
+We convert both the bid and the ask into implied vols, and keep only
+out-of-the-money options (puts below F, calls above F): they are the liquid
+ones, and in-the-money options carry the same information with wider spreads.
+
+### Step 2: a smooth, arbitrage-free smile per expiry (`svi.py`)
+
+Raw implied vols are noisy. We fit the SVI model, five parameters describing
+total variance w = sigma^2 T as a function of log-moneyness k = ln(K/F):
+
+    w(k) = a + b ( rho (k - m) + sqrt((k - m)^2 + sigma^2) )
+
+The fit minimizes the error to the mid implied vols, weighting each quote by
+1 / (its bid-ask spread), so tight quotes count more. Then it checks:
+
+- **Butterfly arbitrage:** option prices must be convex in strike, which is
+  the same as the implied probability density being non-negative. Gatheral
+  and Jacquier's function g(k) must be >= 0 everywhere; we check it on a wide
+  grid.
+- **Lee's wing bound:** the smile's wings cannot rise faster than slope 2.
+- **Minimum variance >= 0.**
+
+If the quick unconstrained fit breaks any check, it is refit with all three
+imposed as constraints, giving the closest arbitrage-free smile.
+
+### Step 3: smile to probability (`probability.py`)
+
+A call spread between strikes K and K + h, scaled by 1/h, pays 1 if BTC ends
+above K. So the price of that "digital" bet is -dC/dK, and with r = 0 that
+price is the probability: **P(S_T > K) = -e^{rT} dC/dK**.
+
+If implied vol were flat, this would be the textbook N(d2). With a smile,
+vol changes with strike and the chain rule adds a correction:
+
+    P(S_T > K) = N(d2) - phi(d2) * w'(k) / (2 sqrt(w))
+
+All of it comes from the fitted smile, so the derivative is smooth. The
+correction is large: on Nov 28, for "BTC above $58,000 on Dec 1", N(d2)
+alone gives 0.748 while the full formula gives 0.821. BTC's negative skew
+(vol higher for low strikes) moves probability toward the middle and the left
+tail.
+
+### Step 4: matching each market's resolution time (`surface.py`)
+
+Deribit options expire at 08:00 UTC. Polymarket daily markets resolve at
+noon ET (17:00 UTC in winter), Kalshi at 5 PM ET (22:00 UTC) or hourly.
+We interpolate **total variance** linearly in time at fixed log-moneyness
+between the two neighbouring expiries, and the forward linearly in ln F.
+Total variance is the right thing to interpolate: it is the accumulated
+uncertainty up to T, it is 0 at T = 0, and it must grow with T. We check
+that it does (no calendar arbitrage between neighbouring expiries). Before
+the first expiry we interpolate from 0; after the last we extrapolate and
+flag it.
+
+### Validation
+
+`pytest` runs 57 tests. The key ones:
+
+| Test | What it proves |
+|---|---|
+| `test_flat_smile_recovers_black_scholes_digital` | With no smile, P equals the Black-Scholes digital N(d2) exactly |
+| `test_skewed_smile_matches_finite_difference_of_calls` | The analytic P agrees with brute-force -dC/dK from call prices |
+| `test_density_matches_second_derivative_of_calls` | The SVI density equals d2C/dK2 (Breeden-Litzenberger) |
+| `test_density_integrates_to_one_and_has_mean_forward` | Total probability is 1 and E[S_T] = F |
+| `test_vogt_smile_has_butterfly_arbitrage` | The check catches a known arbitrageable smile |
+| `test_fit_removes_arbitrage_from_bad_input` | The constrained fit returns an arbitrage-free smile even from bad quotes |
+| `test_end_to_end_recovers_true_probabilities` | Synthetic Deribit quotes from a known smile give back the true probabilities |
+| `test_implied_vol_round_trip`, `test_put_call_parity` | The Black-76 building blocks are right |
+
+`Surface.diagnostics()` repeats the density checks on real data. On the first
+real snapshot (Nov 28, 13 expiries), every expiry passed the butterfly check,
+there was no calendar arbitrage, the density integrated to 1.0000 with mean
+F, and the fit errors were 0.06 to 1.0 vol points, with 91% to 100% of fitted
+vols inside the bid-ask spread.
+
+A lesson from that check: integrating the density over only +-12 at-the-money
+standard deviations captures just 99.7% to 99.9% of the probability. BTC's
+implied distribution has much fatter tails than a normal distribution.
+
+## Assumptions and limitations (so far)
+
+- **Risk-neutral, not real-world.** Option-implied probabilities price risk;
+  they include a risk premium (crash protection is expensive). A gap against
+  prediction markets can be a risk premium rather than a mispricing.
+- **Settlement basis.** Deribit, Kalshi (CF BRTI) and Polymarket (Binance
+  BTC/USDT) settle on different prices and averaging windows. Near expiry,
+  a few dollars of basis can move a probability a lot.
+- **Flat time.** Interpolation assumes every hour is equally volatile. BTC
+  vol is higher in US hours and lower on weekends.
+- **Very short expiries** (hours) have few quotes and wide spreads; their
+  fits are the least reliable.
+- **r = 0.** Matches Deribit's own convention; the carry is inside F.
+
+## Findings
+
+To be written after the comparison step.
