@@ -21,3 +21,6 @@ logs/
 Thumbs.db
 .vscode/
 .idea/
+
+# Local clone of the data branch (see README)
+data/remote/

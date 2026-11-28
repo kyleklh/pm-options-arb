@@ -1,0 +1,6 @@
+# Minimal set for the snapshot logger in GitHub Actions. Installing the full
+# requirements.txt (jupyter, matplotlib, scipy) would slow every run down.
+numpy>=1.26
+pandas>=2.2
+pyarrow>=15.0
+requests>=2.31

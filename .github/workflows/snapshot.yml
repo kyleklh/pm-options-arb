@@ -1,0 +1,85 @@
+# Take one snapshot of Deribit, Polymarket and Kalshi and save it to the
+# `data` branch of this repo.
+#
+# How it gets triggered:
+# 1. workflow_dispatch: cron-job.org calls the GitHub API every 10 minutes to
+#    start this workflow. Runs started this way begin within seconds, unlike
+#    GitHub's own schedule, which is often late.
+# 2. schedule: a backup once an hour (at minute 17, away from the busy top of
+#    the hour) in case cron-job.org stops. Extra snapshots are harmless: each
+#    one has its own timestamp.
+#
+# Data lives on a separate `data` branch so the code history on `main` stays
+# small and readable.
+
+name: snapshot
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 * * * *"
+
+permissions:
+  contents: write   # needed to push snapshots to the data branch
+
+# Never run two snapshots at once (they would race to push).
+concurrency:
+  group: snapshot
+  cancel-in-progress: false
+
+jobs:
+  snapshot:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Check out code (main)
+        uses: actions/checkout@v4
+
+      - name: Check out data branch
+        uses: actions/checkout@v4
+        with:
+          ref: data
+          path: data-branch
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements-logger.txt
+
+      - name: Install logger dependencies only (fast)
+        run: |
+          pip install -r requirements-logger.txt
+          pip install -e . --no-deps
+
+      - name: Run logger
+        id: logger
+        # Do not stop here on failure: we still want to save the run record
+        # that says what went wrong. We fail the job at the end instead.
+        run: |
+          python -m pm_options_arb.logger --out-dir data-branch/snapshots \
+            || echo "failed=1" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push snapshot
+        working-directory: data-branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add snapshots
+          if git diff --cached --quiet; then
+            echo "Nothing new to commit"; exit 0
+          fi
+          git commit -q -m "snapshot $(date -u +%Y-%m-%dT%H:%MZ)"
+          # If another run pushed first, rebase on top of it and try again.
+          for i in 1 2 3; do
+            git push -q origin data && exit 0
+            git pull -q --rebase origin data
+          done
+          exit 1
+
+      - name: Fail if every feed failed
+        if: steps.logger.outputs.failed == '1'
+        run: |
+          echo "All feeds failed this run; see the logger step output."
+          exit 1
