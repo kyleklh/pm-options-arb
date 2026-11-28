@@ -441,9 +441,9 @@ are first impressions to test with more data, not conclusions. Full tables:
    10-minute snapshots, across weekdays and weekends.
 2. **Test a maker (limit order) version.** Both venues charge makers nothing
    on these markets. Posting at a better price than the current quote avoids
-   both the fee and the spread, but only fills when someone trades against
-   you, often when the price is about to move your way less often than you
-   would like ("adverse selection"). The backtest data can estimate this.
+   both the fee and the spread, but it only fills when someone chooses to
+   trade against you, which tends to happen just before the price moves
+   against you ("adverse selection"). The backtest data can estimate this.
 3. **Settle the markets.** Record actual outcomes (Binance 1-minute candle,
    BRTI proxy) and check which side was right more often: calibration of
    both markets against reality, which separates risk premium from mispricing.
