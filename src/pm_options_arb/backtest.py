@@ -380,7 +380,14 @@ def choose(is_grid: pd.DataFrame) -> pd.DataFrame:
 def pnl_ci(t: pd.DataFrame) -> str:
     if t.empty or t["resolution_date"].nunique() < 5:
         return "n/a"
-    lo, hi = block_bootstrap(t, lambda x: 100 * x["pnl"].mean(), n=1000)
+    # Same as block_bootstrap(t, mean pnl), but fast: the mean of resampled
+    # days is (sum of their profits) / (number of their trades), so we only
+    # need each day's total and count, not a rebuilt table per resample.
+    daily = t.groupby("resolution_date")["pnl"].agg(["sum", "count"])
+    rng = np.random.default_rng(0)
+    pick = rng.integers(0, len(daily), (1000, len(daily)))
+    means = 100 * daily["sum"].to_numpy()[pick].sum(1) / daily["count"].to_numpy()[pick].sum(1)
+    lo, hi = np.percentile(means, [2.5, 97.5])
     return f"[{lo:.2f}, {hi:.2f}]"
 
 

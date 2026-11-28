@@ -423,7 +423,9 @@ data we rebuild the past:
   get the forward from dated futures. Checked against the live surface,
   this matches to about 0.5 to 0.8 cents. Only data from before the entry
   time is used, so there is no peeking at the future.
-- **Entries** at 24 hours and 6 hours before resolution.
+- **Entries** at 24 and 6 hours before resolution (declared up front), plus
+  12 and 3 hours (added after the first results, so they are shown but
+  never used to choose settings).
 
 **In-sample and out-of-sample.** If you try 60 settings and keep the best,
 the best one looks good partly by luck. So we split time: settings are
@@ -445,8 +447,8 @@ does no better than that, the model is not adding anything.
 
 ### Backtest results
 
-About 26,500 market observations on about 850 resolution days (June 2024
-to November 2026). Full tables: `reports/backtest.md`.
+About 53,000 market observations (four entry times) on about 850
+resolution days (June 2024 to November 2026). Full tables: `reports/backtest.md`.
 
 ![Calibration](reports/figures/calibration.png)
 
@@ -475,13 +477,33 @@ to November 2026). Full tables: `reports/backtest.md`.
    the blind rule earned 6.2 cents (t 3.0), as much as the model. Those
    four months happened to reward selling long shots, so they cannot tell
    model skill apart from the bias.
-6. **The money is small.** One contract per signal makes $4 over four
+
+   A closer look does show the model picking the right long shots. Of
+   about 980 long shots at 6 hours, the model chose 117 to sell: YES
+   happened once (the market price implied about 12). The 864 it skipped
+   earned 0.4 cents. The picks had tighter spreads than the skipped ones
+   (2 cents against 4), so stale quotes do not explain it.
+6. **But the neighbouring entry times do not confirm it.** A real effect
+   should fade gradually as the entry time moves. Instead, with the same
+   settings, Kalshi at 12 hours earned 5.1 cents in-sample and lost 4.0
+   out-of-sample, and at 3 hours earned 2.3 and lost 5.7. The model-picked
+   long shots are about break-even at 12 and 3 hours. A result that only
+   appears at one entry time is a classic sign of luck.
+7. **Limit orders lose to adverse selection.** Posting at the quote (no fee,
+   no spread) instead of taking it: at 6 hours in-sample, the posted orders
+   would have earned 4.4 cents each if all had filled, but the half that
+   actually filled lost 2.4 cents. Orders get filled mostly when the price
+   is about to move against them. Out-of-sample, maker results are small
+   and not distinguishable from zero.
+8. **The money is small.** One contract per signal makes $4 over four
    months. Historical candles carry no order sizes, so capacity is unknown;
    the live logger records sizes, and the forward test will measure it.
 
-**Verdict:** no robust edge yet. The one candidate is Kalshi, about 6 hours
-before resolution, where the model and the long-shot bias point the same
-way. It deserves the live forward test, not money.
+**Verdict:** no robust edge. Kalshi at 6 hours is the only rule that
+survived out-of-sample, and the model does seem to pick overpriced long
+shots there, but the effect vanishes at 12 and 3 hours and rests on very
+few losses. Treat it as a hypothesis for the live forward test (it is
+pre-registered in `settle.CANDIDATE`), not as a strategy.
 
 ![Backtest P&L](reports/figures/backtest_pnl.png)
 
@@ -580,9 +602,11 @@ in mind.
    against you ("adverse selection"). The backtest data can estimate this.
 3. ~~**Settle the markets.**~~ Done: `settle.py` (live forward test) and
    `backtest.py` (historical calibration and backtest), see above.
-9. **Separate the model from the long-shot bias.** Score the Kalshi 6-hour
-   rule only on trades the blind long-shot rule would not take (buying
-   favorites, near-the-money strikes), and add entries at 12 and 3 hours.
+9. ~~**Separate the model from the long-shot bias.**~~ Done (see the
+   backtest results): the model picks better long shots at 6 hours, but
+   12 and 3 hour entries do not confirm it. A Deribit hedge (item 4) is not
+   possible statically: every Deribit option expires at 08:00 UTC, so none
+   matches a 5pm ET or noon ET resolution.
 4. **Price the hedge.** Replicate each digital with a Deribit call spread at
    bid/ask to turn the expected-value edge into a hedged, executable one.
 5. **Use order book depth**, not just the best quote, to size each edge.
