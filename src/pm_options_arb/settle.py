@@ -150,6 +150,51 @@ def forward_summary(scored: pd.DataFrame) -> pd.DataFrame:
     })
 
 
+# The one rule the historical backtest left standing (backtest.py, chosen
+# in-sample, held up out-of-sample). Declared here BEFORE any live result, so
+# the forward test is a clean test of it: no tuning after the fact.
+CANDIDATE = {"venue": "kalshi", "event_suffix": "17",   # daily 5pm ET events, as in the backtest
+             "hours": 6.0, "tolerance_h": 0.25, "buffer_usd": 50, "threshold": 0.02}
+LONGSHOT_MIDS = (0.05, 0.20)
+
+
+def candidate_signals(cmp: pd.DataFrame, rule: dict = CANDIDATE) -> pd.DataFrame:
+    """Signals of the pre-registered candidate rule in the live data: for each
+    market, the snapshot closest to `hours` before resolution; trade if the
+    conservative edge with the `buffer_usd` model band is at least `threshold`."""
+    c = compare.contested(cmp)
+    lo_col, hi_col = f"model_p_lo_b{rule['buffer_usd']:g}", f"model_p_hi_b{rule['buffer_usd']:g}"
+    if lo_col not in c:
+        return c.iloc[0:0]
+    c = c[(c["venue"] == rule["venue"])
+          & c["event_id"].astype(str).str.endswith(rule["event_suffix"])
+          & ((c["hours_to_resolution"] - rule["hours"]).abs() <= rule["tolerance_h"])].copy()
+    c["dist"] = (c["hours_to_resolution"] - rule["hours"]).abs()
+    c = c.sort_values("dist").drop_duplicates(["venue", "market_id"])
+    e_buy = c[lo_col] - c["yes_ask"] - c["fee_buy"]
+    e_sell = c["yes_bid"] - c[hi_col] - c["fee_sell"]
+    c["side"] = np.where(e_buy >= e_sell, "buy_yes", "sell_yes")
+    c["best_edge_cons"] = np.maximum(e_buy, e_sell)   # what forward_summary reports
+    s = c[c["best_edge_cons"] >= rule["threshold"]].copy()
+    s["longshot_overlap"] = s["side"].eq("sell_yes") & s["mid"].between(*LONGSHOT_MIDS)
+    s["size_at_entry"] = np.where(s["side"] == "buy_yes", s["yes_ask_size"], s["yes_bid_size"])
+    return s
+
+
+def candidate_summary(cmp: pd.DataFrame, outcomes: pd.DataFrame) -> pd.DataFrame:
+    s = candidate_signals(cmp)
+    if s.empty or outcomes is None or outcomes.empty:
+        return pd.DataFrame()
+    scored = score(s, outcomes)
+    if scored.empty:
+        return pd.DataFrame()
+    scored["venue"] = np.where(scored["longshot_overlap"], "kalshi 6h: long shots sold",
+                               "kalshi 6h: everything else")
+    out = forward_summary(scored)
+    out["median_size_contracts"] = scored.groupby("venue")["size_at_entry"].median()
+    return out
+
+
 def live_calibration(cmp: pd.DataFrame, outcomes: pd.DataFrame, hours: float = 24.0,
                      tolerance_h: float = 1.0) -> pd.DataFrame:
     """Brier scores of market mid and model, `hours` before resolution."""
@@ -182,6 +227,9 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Markets logged: {len(markets)}, settled so far: {len(outcomes)}")
     print("\nForward test (first signal per market, conservative edge >= 1 cent):")
     print(forward_summary(scored).to_string() if not scored.empty else "  no settled signals yet")
+    cand = candidate_summary(cmp, outcomes)
+    print("\nPre-registered candidate (Kalshi 5pm, 6h before, edge >= 2c, $50 buffer):")
+    print(cand.to_string() if not cand.empty else "  no settled signals yet")
     cal = live_calibration(cmp, outcomes)
     print("\nLive calibration, 24 hours before resolution:")
     print(cal.to_string() if not cal.empty else "  not enough settled markets yet")

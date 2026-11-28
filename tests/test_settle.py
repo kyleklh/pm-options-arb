@@ -65,6 +65,28 @@ def test_first_signal_and_pnl():
     assert summary.loc["kalshi", "signals_settled"] == 1
 
 
+def test_candidate_rule_uses_6h_snapshot_and_5pm_events():
+    base = {"venue": "kalshi", "event_id": "KXBTCD-26DEC0117", "resolution_time": NOW,
+            "yes_bid": 0.12, "yes_ask": 0.14, "model_p": 0.05, "model_p_lo": 0.04, "model_p_hi": 0.06,
+            "model_p_lo_b50": 0.03, "model_p_hi_b50": 0.07, "fee_multiplier": 1.0,
+            "yes_bid_size": 50.0, "yes_ask_size": 40.0}
+    rows = [{**base, "market_id": "K-1", "hours_to_resolution": h,
+             "snapshot_time": NOW - pd.Timedelta(hours=h)} for h in (8.0, 6.1, 3.0)]
+    rows.append({**base, "market_id": "K-2", "event_id": "KXBTCD-26DEC0102",   # hourly event: ignored
+                 "hours_to_resolution": 6.0, "snapshot_time": NOW - pd.Timedelta(hours=6)})
+    rows.append({**base, "market_id": "K-3", "yes_bid": 0.07, "yes_ask": 0.09,  # edge too small
+                 "hours_to_resolution": 6.0, "snapshot_time": NOW - pd.Timedelta(hours=6)})
+    s = settle.candidate_signals(compare.add_edges(pd.DataFrame(rows)))
+    assert list(s["market_id"]) == ["K-1"]
+    r = s.iloc[0]
+    assert r.hours_to_resolution == 6.1 and r.side == "sell_yes" and r.longshot_overlap
+    assert r.best_edge_cons == pytest.approx(0.12 - 0.07 - 0.07 * 0.12 * 0.88)
+    assert r.size_at_entry == 50.0
+    out = settle.candidate_summary(compare.add_edges(pd.DataFrame(rows)),
+                                   pd.DataFrame({"venue": ["kalshi"], "market_id": ["K-1"], "outcome": [0]}))
+    assert out.loc["kalshi 6h: long shots sold", "signals_settled"] == 1
+
+
 def test_comparison_cache_reuses_results(tmp_path, monkeypatch):
     calls = {"n": 0}
 

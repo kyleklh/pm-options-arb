@@ -75,6 +75,11 @@ def write_summary(cmp: pd.DataFrame, path: Path, kalshi_coef: float, buffer: flo
         scored = settle.score(settle.first_signals(cmp), outcomes)
         fs = settle.forward_summary(scored)
         parts.append(_md_table(fs) if not fs.empty else "No settled signals yet.")
+        cand = settle.candidate_summary(cmp, outcomes)
+        parts += ["", "Pre-registered candidate from the backtest (Kalshi 5pm ET markets, snapshot "
+                  "closest to 6 hours before resolution, conservative edge >= 2 cents with the $50 "
+                  "basis buffer), split into long shots sold and everything else:", "",
+                  _md_table(cand) if not cand.empty else "No settled signals yet."]
         cal = settle.live_calibration(cmp, outcomes)
         parts += ["", "Live calibration 24 hours before resolution (lower Brier is better):", "",
                   _md_table(cal) if not cal.empty else "Not enough settled markets yet."]
