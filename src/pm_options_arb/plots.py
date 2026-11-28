@@ -160,3 +160,61 @@ def make_all(cmp: pd.DataFrame, out_dir: Path) -> list[Path]:
     return [model_vs_market(cmp, out_dir / "model_vs_market.png"),
             gap_over_time(cmp, out_dir / "gap_over_time.png"),
             gap_vs_time_to_expiry(cmp, out_dir / "gap_vs_time_to_expiry.png")]
+
+
+def calibration_plot(bins: pd.DataFrame, path: Path) -> Path:
+    """Realized frequency of YES against the forecast, per venue, for the
+    market price and the options model. On the diagonal = well calibrated."""
+    _style()
+    venues = [v for v in ("polymarket", "kalshi") if v in set(bins["venue"])]
+    fig, axes = plt.subplots(1, len(venues), figsize=(5.2 * len(venues), 5.0), squeeze=False)
+    styles = {"market": ("o", "-"), "model": ("s", "--")}
+    for ax, v in zip(axes[0], venues):
+        ax.plot([0, 1], [0, 1], color=AXIS, lw=1)
+        for who in ("market", "model"):
+            g = bins[(bins["venue"] == v) & (bins["forecaster"] == who)].sort_values("mean_forecast")
+            mk, ls = styles[who]
+            color = VENUE_COLOR[v] if who == "market" else INK_2
+            ax.errorbar(g["mean_forecast"], g["realized"],
+                        yerr=[g["realized"] - g["ci_lo"], g["ci_hi"] - g["realized"]],
+                        color=color, marker=mk, ms=6, mec="white", lw=2, ls=ls, capsize=0,
+                        elinewidth=1, label=f"{VENUE_NAME[v]} price" if who == "market" else "Options model")
+        ax.set(xlim=(0, 1), ylim=(0, 1), aspect="equal", xlabel="Forecast probability of YES",
+               ylabel="How often YES actually happened")
+        ax.set_title(f"{VENUE_NAME[v]}, 24 hours before resolution", loc="left")
+        ax.legend(loc="upper left")
+    fig.suptitle("Calibration: forecasts vs outcomes", x=0.01, ha="left", fontsize=12, fontweight="bold")
+    fig.text(0.01, -0.03, "Points on the diagonal are well calibrated. Bars are rough 95% intervals "
+             "(too narrow: strikes on the same day are correlated).", color=INK_2, fontsize=9)
+    fig.savefig(path)
+    plt.close(fig)
+    return path
+
+
+def backtest_pnl_plot(ds: pd.DataFrame, chosen: pd.DataFrame, simulate, split, path: Path) -> Path:
+    """Cumulative profit per $1 contract for the settings chosen in-sample,
+    across the whole period, with the out-of-sample part shaded."""
+    _style()
+    fig, ax = plt.subplots(figsize=(10.5, 4.4))
+    ax.axhline(0, color=AXIS, lw=1)
+    ax.axvspan(split, ds["resolution_time"].max(), color="#f9f9f9", zorder=0)
+    ax.text(split, 1.0, "  out-of-sample", transform=ax.get_xaxis_transform(), va="top",
+            color=INK_2, fontsize=9)
+    for _, c in chosen.iterrows():
+        t = simulate(ds, c["venue"], int(c["horizon_h"]), c["threshold_c"] / 100, c["buffer_usd"])
+        if t.empty:
+            continue
+        daily = t.groupby("resolution_date")["pnl"].sum().cumsum()
+        label = (f"{VENUE_NAME[c['venue']]} ({int(c['horizon_h'])}h, edge >= {c['threshold_c']:g}c, "
+                 f"${c['buffer_usd']:g} buffer)")
+        ax.plot(daily.index, daily.values, color=VENUE_COLOR[c["venue"]], lw=2, label=label)
+        ax.annotate(VENUE_NAME[c["venue"]], (daily.index[-1], daily.values[-1]), xytext=(6, 0),
+                    textcoords="offset points", va="center", fontsize=9, color=INK)
+    ax.set_ylabel("Cumulative profit, $ (one $1 contract per trade)")
+    ax.set_xlabel("Resolution date")
+    ax.legend(loc="upper left")
+    fig.suptitle("Strategy backtest with settings chosen in-sample", x=0.01, ha="left",
+                 fontsize=12, fontweight="bold")
+    fig.savefig(path)
+    plt.close(fig)
+    return path
