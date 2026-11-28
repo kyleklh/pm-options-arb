@@ -27,3 +27,5 @@ data/remote/
 
 # Cached historical API responses for the backtest (rebuildable)
 data/history/
+# Per-snapshot comparison results (rebuildable cache)
+data/comparison_cache/

@@ -247,10 +247,25 @@ def compare_snapshot(deribit_snap: pd.DataFrame, markets: pd.DataFrame,
     return add_edges(out, kalshi_coef)
 
 
+CACHE_DIR = storage.ROOT / "data" / "comparison_cache"
+CACHE_VERSION = 1  # bump when compare_snapshot's output changes, to invalidate old files
+
+
+def _cache_path(snap: pd.Timestamp, kalshi_coef: float, buffer: float, cache_dir: Path) -> Path:
+    tag = f"v{CACHE_VERSION}_k{kalshi_coef:g}_b{buffer:g}"
+    return cache_dir / tag / f"{snap:%Y%m%dT%H%M%SZ}.parquet"
+
+
 def build_comparison(bases: list[Path], kalshi_coef: float = KALSHI_FEE_COEF,
-                     basis_buffer_usd: float = BASIS_BUFFER_USD) -> pd.DataFrame:
+                     basis_buffer_usd: float = BASIS_BUFFER_USD,
+                     cache_dir: Path | None = CACHE_DIR) -> pd.DataFrame:
     """Run compare_snapshot over every snapshot that has Deribit data plus at
-    least one prediction market. Returns one tidy row per (snapshot, market)."""
+    least one prediction market. Returns one tidy row per (snapshot, market).
+
+    Each snapshot's result is cached (a snapshot never changes once taken),
+    so after the first run only new snapshots are fitted. Weeks of 10 minute
+    data would otherwise take hours to reprocess every time. Pass
+    cache_dir=None to recompute everything."""
     deribit = load_feed("deribit", bases)
     pm_frames = [load_feed("polymarket", bases), load_feed("kalshi", bases)]
     spot = load_spot(bases)
@@ -258,14 +273,23 @@ def build_comparison(bases: list[Path], kalshi_coef: float = KALSHI_FEE_COEF,
         raise ValueError("No Deribit snapshots found")
     out = []
     for snap, d in deribit.groupby("snapshot_time"):
+        path = _cache_path(snap, kalshi_coef, basis_buffer_usd, cache_dir) if cache_dir else None
+        if path is not None and path.exists():
+            out.append(pd.read_parquet(path))
+            continue
         m = _markets_for_snapshot(pm_frames, snap)
         if m.empty:
             continue
         try:
             sp = spot[spot["snapshot_time"] == snap] if not spot.empty else None
-            out.append(compare_snapshot(d, m, sp, kalshi_coef, basis_buffer_usd))
+            res = compare_snapshot(d, m, sp, kalshi_coef, basis_buffer_usd)
         except Exception as e:  # one bad snapshot should not stop the study
             log.warning("Skipping snapshot %s: %s", snap, e)
+            continue
+        if path is not None and not res.empty:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            res.to_parquet(path, index=False)
+        out.append(res)
     if not out:
         return pd.DataFrame()
     return pd.concat(out, ignore_index=True).sort_values(
