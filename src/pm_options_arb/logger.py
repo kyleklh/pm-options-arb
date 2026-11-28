@@ -34,7 +34,7 @@ from typing import Callable
 
 import pandas as pd
 
-from . import fetch_deribit, fetch_kalshi, fetch_polymarket, storage
+from . import fetch_deribit, fetch_kalshi, fetch_polymarket, fetch_spot, storage
 
 log = logging.getLogger("pm_options_arb.logger")
 LOG_DIR = storage.ROOT / "logs"
@@ -55,6 +55,9 @@ FEEDS: dict[str, Callable[[], pd.DataFrame]] = {
     "deribit": _deribit,
     "polymarket": fetch_polymarket.fetch_markets,
     "kalshi": fetch_kalshi.fetch_markets,
+    # Spot prices from several sources, to measure settlement basis
+    # (USDT vs USD, Binance vs index). See fetch_spot.py.
+    "spot": fetch_spot.fetch_spot,
 }
 
 

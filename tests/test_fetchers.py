@@ -127,3 +127,30 @@ def test_kalshi_pagination(monkeypatch):
     pages = iter([{"markets": [{"a": 1}], "cursor": "next"}, {"markets": [{"a": 2}], "cursor": ""}])
     monkeypatch.setattr(fetch_kalshi, "get_json", lambda url, params=None, **kw: next(pages))
     assert len(fetch_kalshi.fetch_series_markets("KXBTCD")) == 2
+
+
+# ---------- Spot ----------
+
+def test_spot_one_source_failing_does_not_fail_feed(monkeypatch):
+    from pm_options_arb import fetch_spot
+
+    def broken():
+        raise FetchError("451 from this region")
+
+    monkeypatch.setattr(fetch_spot, "SOURCES", {
+        "ok": (lambda: {"price": 1.0}, "USD", "fine"),
+        "bad": (broken, "USD", "blocked"),
+    })
+    df = fetch_spot.fetch_spot()
+    assert list(df.source) == ["ok"]
+
+
+def test_spot_all_failing_raises(monkeypatch):
+    from pm_options_arb import fetch_spot
+
+    def broken():
+        raise FetchError("down")
+
+    monkeypatch.setattr(fetch_spot, "SOURCES", {"bad": (broken, "USD", "x")})
+    with pytest.raises(FetchError):
+        fetch_spot.fetch_spot()
