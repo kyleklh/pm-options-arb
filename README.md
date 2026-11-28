@@ -400,12 +400,102 @@ the Brier score of market and model 24 hours before resolution. This needs
 weeks of logging before it says anything; the report includes it
 automatically.
 
+## Historical backtest and calibration (`backtest.py`)
+
+```bash
+.venv/Scripts/python -m pm_options_arb.backtest             # build dataset (hours, cached) + report
+.venv/Scripts/python -m pm_options_arb.backtest --no-build  # report only, seconds
+```
+
+The live logger only started on 2026-11-28, so to test the idea on years of
+data we rebuild the past:
+
+- **Markets** (`history.py`): every daily Kalshi 5pm ET BTC event since
+  June 2024 and every daily Polymarket "Bitcoin above ___" event since
+  August 2025, with each market's real outcome. Prices at entry: Kalshi's
+  hourly candles (last bid and ask in the hour ending at entry) and
+  Polymarket's price history (a single price, so we assume 1 cent of
+  spread each side and test 0.5 and 1.5 too).
+- **Option surfaces** (`hist_surface.py`): Deribit does not publish old
+  order books, but it does publish every trade. For each entry time we take
+  the 4 hours of option trades **before** it, convert each trade's mark
+  price to an implied vol, fit SVI per expiry as in the live system, and
+  get the forward from dated futures. Checked against the live surface,
+  this matches to about 0.5 to 0.8 cents. Only data from before the entry
+  time is used, so there is no peeking at the future.
+- **Entries** at 24 hours and 6 hours before resolution.
+
+**In-sample and out-of-sample.** If you try 60 settings and keep the best,
+the best one looks good partly by luck. So we split time: settings are
+chosen only on data before 2026-08-01 (in-sample), then that one choice is
+scored on the unseen months after (out-of-sample). Only the out-of-sample
+number counts as evidence. The report also prints every setting's
+out-of-sample result, so a lucky pick cannot hide.
+
+**Calibration.** Before asking "can we profit", ask "who forecasts better".
+The *Brier score* is the average of (forecast - outcome)^2, where outcome is
+1 or 0; lower is better, and always saying 50% scores 0.25. The
+*calibration slope* asks whether forecasts are too timid (slope above 1:
+things priced at 10% happen less than 10% of the time) or too bold (below 1).
+
+**A model-free benchmark.** Betting markets are known to overprice long
+shots (the *favorite-longshot bias*). A rule that just sells every long
+shot (mid 5 to 20 cents) needs no options model at all. If the model rule
+does no better than that, the model is not adding anything.
+
+### Backtest results
+
+About 26,500 market observations on about 850 resolution days (June 2024
+to November 2026). Full tables: `reports/backtest.md`.
+
+![Calibration](reports/figures/calibration.png)
+
+1. **Market and model forecast equally well.** 24 hours out, the Brier
+   scores differ by under 0.001 on both venues, and the 95% interval
+   includes zero. Both curves sit close to the diagonal. Averaging the two
+   is marginally better than either.
+2. **Six hours out, Kalshi overprices long shots.** Its calibration slope
+   is 1.22: contracts with a mid near 9 cents settled YES only 5.7% of the
+   time (the model said 6.7%). Here the model's Brier score is slightly
+   better than the market's (difference 0.0006, interval 0.0000 to 0.0013).
+3. **Trading 24 hours out loses money on both venues.** Almost every
+   setting is negative or flat, in-sample and out-of-sample. The disagreement
+   seen at that range (finding 4 below) has not historically paid.
+4. **Polymarket at 6 hours: looked great, then failed out-of-sample.** The
+   in-sample pick earned 11.1 cents per trade (daily t-statistic 3.55); on
+   the unseen months it earned 1.9 cents (t 0.4, interval -7.5 to +11.4).
+   This is exactly what the split is for.
+5. **Kalshi at 6 hours: held up out-of-sample, but the benchmark explains
+   most of it.** The in-sample pick (edge at least 2 cents, $50 buffer)
+   earned 6.8 cents per trade in-sample and 6.9 out-of-sample (59 trades on
+   27 days, t 2.07, interval 1.1 to 12.9 cents). All 15 Kalshi 6-hour
+   settings were profitable out-of-sample. Most of the profit comes from
+   selling long shots. In-sample, blindly selling every long shot earned
+   only 0.6 cents, so the model added real value there. Out-of-sample,
+   the blind rule earned 6.2 cents (t 3.0), as much as the model. Those
+   four months happened to reward selling long shots, so they cannot tell
+   model skill apart from the bias.
+6. **The money is small.** One contract per signal makes $4 over four
+   months. Historical candles carry no order sizes, so capacity is unknown;
+   the live logger records sizes, and the forward test will measure it.
+
+**Verdict:** no robust edge yet. The one candidate is Kalshi, about 6 hours
+before resolution, where the model and the long-shot bias point the same
+way. It deserves the live forward test, not money.
+
+![Backtest P&L](reports/figures/backtest_pnl.png)
+
 ## Findings
+
+These are the live-snapshot findings. The historical backtest results are
+in the section above.
 
 **Early and thin: 8 snapshots over 2.3 hours on one Saturday night
 (2026-11-28, 04:17 to 06:34 UTC), about 3,200 market observations.** These
 are first impressions to test with more data, not conclusions. Full tables:
-`reports/summary.md`.
+`reports/summary.md`. The backtest (finding 3 above) says the gaps seen
+24+ hours out have not paid historically, so read finding 4 here with that
+in mind.
 
 ![Model vs market](reports/figures/model_vs_market.png)
 
@@ -474,6 +564,10 @@ are first impressions to test with more data, not conclusions. Full tables:
 - **Tiny sample.** One quiet weekend night. Patterns may change with BTC
   volatility, news, and time of day.
 - **r = 0.** Matches Deribit's own convention; the carry is inside F.
+- **Backtest reconstruction.** Past surfaces come from trades, not order
+  books; Polymarket's past bid and ask are assumed; Kalshi's are the last
+  quote in an hour; today's fee schedule is applied to all history; no
+  order sizes. The out-of-sample period is only four months.
 
 ## What to improve next
 
@@ -485,7 +579,10 @@ are first impressions to test with more data, not conclusions. Full tables:
    trade against you, which tends to happen just before the price moves
    against you ("adverse selection"). The backtest data can estimate this.
 3. ~~**Settle the markets.**~~ Done: `settle.py` (live forward test) and
-   `backtest.py` (historical calibration), see below.
+   `backtest.py` (historical calibration and backtest), see above.
+9. **Separate the model from the long-shot bias.** Score the Kalshi 6-hour
+   rule only on trades the blind long-shot rule would not take (buying
+   favorites, near-the-money strikes), and add entries at 12 and 3 hours.
 4. **Price the hedge.** Replicate each digital with a Deribit call spread at
    bid/ask to turn the expected-value edge into a hedged, executable one.
 5. **Use order book depth**, not just the best quote, to size each edge.
