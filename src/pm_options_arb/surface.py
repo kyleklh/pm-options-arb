@@ -55,6 +55,7 @@ log = logging.getLogger(__name__)
 MIN_POINTS = 6           # fewer usable quotes than this: fall back to mark IV
 MIN_T_YEARS = 0.5 / (365 * 24)  # skip expiries less than 30 minutes away
 MIN_SPREAD_VOL = 0.005   # floor for 1/spread weights (half a vol point)
+DEFAULT_VOL_UNCERTAINTY = 0.01  # 1 vol point, when bid/ask IVs are unavailable
 
 
 def prepare_quotes(df: pd.DataFrame) -> pd.DataFrame:
@@ -96,6 +97,20 @@ class Slice:
     @property
     def good(self) -> bool:
         return self.fit.success and self.fit.butterfly_ok and self.fit.lee_ok
+
+    @property
+    def half_spread_vol(self) -> float:
+        """Typical uncertainty of this expiry's vol level: the median half
+        bid-ask spread (in vol) of quotes within 2 standard deviations of the
+        money. Falls back to 1 vol point if only mark IVs were available."""
+        q = self.quotes
+        if self.iv_source != "mid" or "spread_iv" not in q:
+            return DEFAULT_VOL_UNCERTAINTY
+        sd = float(np.sqrt(self.svi.w(0.0)))
+        near = q[np.abs(q["k"]) <= 2 * sd]["spread_iv"]
+        if near.empty:
+            near = q["spread_iv"]
+        return float(near.median() / 2)
 
 
 def fit_slice(q: pd.DataFrame) -> Slice | None:
@@ -191,6 +206,48 @@ class Surface:
             "prob_above_flat": prob_above_flat(k, w),
             "interp": info["method"], "expiry_lo": info["lo"], "expiry_hi": info["hi"],
         })
+
+    def vol_uncertainty(self, T: float) -> float:
+        """Vol uncertainty at time T: the larger half-spread of the two
+        expiries used for interpolation."""
+        _, _, info = self.total_variance(np.array([0.0]), T)
+        by_exp = {s.expiry: s.half_spread_vol for s in self.slices}
+        vals = [by_exp[e] for e in (info["lo"], info["hi"]) if e is not None]
+        return max(vals) if vals else DEFAULT_VOL_UNCERTAINTY
+
+    def prob_band(self, strikes, when, vol_shift: float | None = None,
+                  strike_shift: float = 0.0) -> pd.DataFrame:
+        """A conservative range for P(S_T > K).
+
+        The model probability is not exact. Two main sources of doubt:
+        1. Vol level: the options' bid/ask spread means the smile could sit
+           anywhere within about +- half a spread (`vol_shift`, in vol units;
+           default: measured from the quotes).
+        2. Settlement basis: the price the market settles on may differ from
+           Deribit's index by some dollars (`strike_shift`), which is the
+           same as moving the strike.
+        We recompute P for every combination (vol up/down, strike up/down)
+        and report the lowest and highest. Moving the whole smile up or down
+        by d multiplies its slope too: if w = sigma^2 T, then shifting sigma
+        to sigma + d gives w_new = (sigma + d)^2 T and
+        w_new' = w' * (sigma + d) / sigma.
+        """
+        strikes = np.atleast_1d(np.asarray(strikes, float))
+        T = float(self.years_until(when)[0])
+        F = self.forward(T)
+        dv = self.vol_uncertainty(T) if vol_shift is None else vol_shift
+        probs = []
+        for ks in {-strike_shift, 0.0, strike_shift}:
+            k = np.log((strikes + ks) / F)
+            w, dw, _ = self.total_variance(k, T)
+            sig = np.sqrt(w / T)
+            for d in {-dv, 0.0, dv}:
+                s_new = np.maximum(sig + d, 1e-4)
+                probs.append(prob_above_from_w(k, s_new**2 * T, dw * s_new / sig))
+        probs = np.vstack(probs)
+        return pd.DataFrame({"strike": strikes, "prob_lo": probs.min(axis=0),
+                             "prob_hi": probs.max(axis=0), "vol_shift": dv,
+                             "strike_shift": strike_shift})
 
     # ----- diagnostics -----
     def diagnostics(self) -> pd.DataFrame:
